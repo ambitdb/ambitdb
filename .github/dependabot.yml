@@ -4,6 +4,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Dependency bumps change the shipped binary, so they count as fixes.
+    commit-message:
+      prefix: "fix(deps)"
     groups:
       cargo:
         patterns: ["*"]
@@ -11,6 +14,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    commit-message:
+      prefix: "ci(deps)"
     groups:
       actions:
         patterns: ["*"]
