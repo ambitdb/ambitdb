@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/brand/ambit-logo-dark.svg">
-  <img alt="ambit, the access graph database" src="assets/brand/ambit-logo.svg" height="120">
+  <img alt="AmbitDB, the access graph database" src="assets/brand/ambit-logo.svg" height="120">
 </picture>
 
 **Who can reach what: today, or on any day in the past.**
