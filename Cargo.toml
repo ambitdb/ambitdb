@@ -15,6 +15,11 @@ rustyline = "14"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
+# TLS and tokens for the network server. ring is the crypto provider: no C toolchain needed.
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pemfile = "2"
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 
 [profile.release]
 lto = true

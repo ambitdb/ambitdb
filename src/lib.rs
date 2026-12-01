@@ -7,6 +7,7 @@
 //! - [`walk`] follows those chains from a starting point.
 //! - [`time`] turns dates into day numbers so "was this connection alive?" is one comparison.
 
+pub mod auth;
 pub mod batch;
 pub mod col;
 pub mod diff;
@@ -20,5 +21,6 @@ pub mod query;
 pub mod rules;
 pub mod server;
 pub mod time;
+pub mod tls;
 pub mod walk;
 pub mod wire;

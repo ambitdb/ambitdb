@@ -50,6 +50,42 @@ enum Format {
 }
 
 #[derive(Subcommand)]
+enum UserAction {
+    /// Add a user and print its new token. The token is shown only this once.
+    Add {
+        /// The users file; created if missing.
+        file: PathBuf,
+        #[arg(long)]
+        name: String,
+        /// A database the user may open; repeat for several. Without it: every database.
+        #[arg(long = "database")]
+        databases: Vec<String>,
+    },
+    /// Remove a user; its token stops working when the server restarts.
+    Remove {
+        file: PathBuf,
+        #[arg(long)]
+        name: String,
+    },
+    /// List users and the databases they may open (never their tokens).
+    List { file: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum TlsAction {
+    /// Write cert.pem and key.pem: a self-signed certificate, for testing and private networks.
+    SelfSigned {
+        /// Folder to write into.
+        #[arg(long)]
+        out: PathBuf,
+        /// A host name or IP address clients will connect to; repeat for several.
+        /// Without it: localhost and 127.0.0.1.
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// List everything one thing can reach.
     Reach {
@@ -132,15 +168,39 @@ enum Cmd {
     },
     /// Answer queries: as JSON lines on standard input, or as a network server with --listen.
     Serve {
-        /// A .ambit file, or a folder with nodes.csv and edges.csv.
+        /// A .ambit file, a folder with nodes.csv and edges.csv, or (with --listen) a folder of
+        /// NAME.ambit files served as databases called NAME.
         db: PathBuf,
-        /// Rule file (TOML) to start with.
+        /// Rule file (TOML) to start with. With --listen, a NAME.rules.toml next to NAME.ambit wins.
         #[arg(long)]
         rules: Option<PathBuf>,
         /// Run as a network server (docs/PROTOCOL.md) instead of reading standard input.
         /// Without an address: 127.0.0.1:7744.
         #[arg(long, value_name = "ADDRESS", num_args = 0..=1, default_missing_value = "127.0.0.1:7744")]
         listen: Option<String>,
+        /// Users file (made with `ambitdb user add`): every client must log in with a token.
+        #[arg(long, requires = "listen")]
+        users: Option<PathBuf>,
+        /// TLS certificate chain (PEM): every client must use TLS. Needs --tls-key.
+        #[arg(long, requires_all = ["listen", "tls_key"])]
+        tls_cert: Option<PathBuf>,
+        /// TLS private key (PEM) for --tls-cert.
+        #[arg(long, requires = "tls_cert")]
+        tls_key: Option<PathBuf>,
+        /// Allow listening on a network address without TLS or users. Anyone who can reach the
+        /// port can then read the data.
+        #[arg(long, requires = "listen")]
+        insecure: bool,
+    },
+    /// Manage the users of a network server (the file given to `serve --users`).
+    User {
+        #[command(subcommand)]
+        action: UserAction,
+    },
+    /// Make TLS certificates for a network server.
+    Tls {
+        #[command(subcommand)]
+        action: TlsAction,
     },
     /// Run one query, for example: ambitdb query co.ambit "reach from key at 2026-11-10".
     Query {
@@ -385,14 +445,69 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             shell(&mut session, &db)
         }
-        Cmd::Serve { db, rules, listen } => {
+        Cmd::Serve {
+            db,
+            rules,
+            listen,
+            users,
+            tls_cert,
+            tls_key,
+            insecure,
+        } => {
             if let Some(addr) = listen {
-                ambitdb::server::run(&db, rules.as_deref(), &addr)?;
+                ambitdb::server::run(&ambitdb::server::Options {
+                    data: db,
+                    rules,
+                    listen: addr,
+                    users,
+                    tls: tls_cert.zip(tls_key),
+                    insecure,
+                })?;
                 return Ok(ExitCode::SUCCESS);
             }
             let session = Session::open(&db, rules.as_deref())?;
             serve(session)
         }
+        Cmd::User { action } => {
+            match action {
+                UserAction::Add {
+                    file,
+                    name,
+                    databases,
+                } => {
+                    let token = ambitdb::auth::add_user(&file, &name, &databases)?;
+                    eprintln!(
+                        "Added {name} to {}. Its token, shown only this once:",
+                        file.display()
+                    );
+                    println!("{token}");
+                    eprintln!("Use it as the password in a driver. A running server sees new users after a restart.");
+                    Ok(ExitCode::SUCCESS)
+                }
+                UserAction::Remove { file, name } => {
+                    ambitdb::auth::remove_user(&file, &name)?;
+                    println!("Removed {name}. A running server stops accepting its token after a restart.");
+                    Ok(ExitCode::SUCCESS)
+                }
+                UserAction::List { file } => {
+                    for u in ambitdb::auth::Users::load(&file)?.users {
+                        println!("{}  databases: {}", u.name, u.databases.join(", "));
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+            }
+        }
+        Cmd::Tls { action } => match action {
+            TlsAction::SelfSigned { out, hosts } => {
+                ambitdb::tls::self_signed(&out, &hosts)?;
+                println!(
+                    "Wrote {0}/cert.pem and {0}/key.pem. Serve with --tls-cert {0}/cert.pem --tls-key {0}/key.pem; \
+                     clients must trust {0}/cert.pem.",
+                    out.display()
+                );
+                Ok(ExitCode::SUCCESS)
+            }
+        },
         Cmd::Query {
             db,
             text,

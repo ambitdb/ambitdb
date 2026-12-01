@@ -304,7 +304,10 @@ fn reload_reaches_every_connection() {
     ambitdb::format::write(&ambitdb::graph::load_dir(&csv).unwrap(), &db).unwrap();
     match a.ask("reload", &[]) {
         Answer::Table { note, .. } => {
-            assert_eq!(note.as_deref(), Some("reloaded: 2 things, 1 connections"))
+            assert_eq!(
+                note.as_deref(),
+                Some("reloaded co: 2 things, 1 connections")
+            )
         }
         e => panic!("{e:?}"),
     }
