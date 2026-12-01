@@ -58,8 +58,16 @@ struct Client {
 
 #[derive(Debug, PartialEq)]
 enum Answer {
-    Table { cols: Vec<(String, u8)>, rows: Vec<Vec<Value>>, done_rows: u64, note: Option<String> },
-    Error { code: String, message: String },
+    Table {
+        cols: Vec<(String, u8)>,
+        rows: Vec<Vec<Value>>,
+        done_rows: u64,
+        note: Option<String>,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
 }
 
 impl Client {
@@ -110,11 +118,19 @@ impl Client {
                     let done_rows = f.u64().unwrap();
                     let note = f.opt_str().unwrap();
                     assert!(f.f64().unwrap() >= 0.0);
-                    return Answer::Table { cols, rows, done_rows, note };
+                    return Answer::Table {
+                        cols,
+                        rows,
+                        done_rows,
+                        note,
+                    };
                 }
                 wire::ERROR => {
                     assert_eq!(f.u32().unwrap(), id);
-                    return Answer::Error { code: f.str().unwrap(), message: f.str().unwrap() };
+                    return Answer::Error {
+                        code: f.str().unwrap(),
+                        message: f.str().unwrap(),
+                    };
                 }
                 other => panic!("unexpected message {}", other as char),
             }
@@ -146,10 +162,20 @@ fn answers_match_the_engine() {
     assert_eq!(w.u64().unwrap(), g.node_count() as u64);
     assert_eq!(w.u64().unwrap(), g.edge_count() as u64);
 
-    for q in ["reach from key", "reach from key at 2026-11-10 why", "paths from key to db", "stats"] {
+    for q in [
+        "reach from key",
+        "reach from key at 2026-11-10 why",
+        "paths from key to db",
+        "stats",
+    ] {
         let want = expected(&company(), q);
         match c.ask(q, &[]) {
-            Answer::Table { cols, rows, done_rows, .. } => {
+            Answer::Table {
+                cols,
+                rows,
+                done_rows,
+                ..
+            } => {
                 let names: Vec<&str> = cols.iter().map(|(n, _)| n.as_str()).collect();
                 let want_names: Vec<&str> = want.cols.iter().map(|c| c.name).collect();
                 assert_eq!(names, want_names, "{q}");
@@ -181,9 +207,15 @@ fn parameters_are_names_never_query_words() {
 fn bad_queries_are_errors_and_the_connection_stays_open() {
     let server = Server::start(&company());
     let (mut c, _) = Client::connect(&server.addr);
-    assert!(matches!(c.ask("fly to the moon", &[]), Answer::Error { code, .. } if code == "syntax"));
-    assert!(matches!(c.ask("reach from nobody", &[]), Answer::Error { code, .. } if code == "not_found"));
-    assert!(matches!(c.ask("use rules \"/etc/passwd\"", &[]), Answer::Error { code, .. } if code == "invalid"));
+    assert!(
+        matches!(c.ask("fly to the moon", &[]), Answer::Error { code, .. } if code == "syntax")
+    );
+    assert!(
+        matches!(c.ask("reach from nobody", &[]), Answer::Error { code, .. } if code == "not_found")
+    );
+    assert!(
+        matches!(c.ask("use rules \"/etc/passwd\"", &[]), Answer::Error { code, .. } if code == "invalid")
+    );
     assert!(matches!(c.ask("reach from $1", &[]), Answer::Error { code, .. } if code == "syntax"));
     // Still answering after all of that.
     assert!(matches!(c.ask("stats", &[]), Answer::Table { .. }));
@@ -198,10 +230,16 @@ fn pipelined_queries_ping_and_unknown_messages() {
     let a = c.send_query("reach from key", &[]);
     wire::write_message(&mut c.s, wire::PING, &42u64.to_be_bytes()).unwrap();
     let b = c.send_query("stats", &[]);
-    assert!(matches!(c.read_answer(a, &mut vec![]), Answer::Table { .. }));
+    assert!(matches!(
+        c.read_answer(a, &mut vec![]),
+        Answer::Table { .. }
+    ));
     let (ty, body) = wire::read_message(&mut c.s, 1024).unwrap();
     assert_eq!((ty, Fields::new(&body).u64().unwrap()), (wire::PONG, 42));
-    assert!(matches!(c.read_answer(b, &mut vec![]), Answer::Table { .. }));
+    assert!(matches!(
+        c.read_answer(b, &mut vec![]),
+        Answer::Table { .. }
+    ));
     wire::write_message(&mut c.s, wire::TERMINATE, &[]).unwrap();
     let mut rest = Vec::new();
     c.s.read_to_end(&mut rest).unwrap();
@@ -224,7 +262,10 @@ fn wrong_clients_are_turned_away() {
     s.write_all(b"AMBT\x00\x09\x00\x00").unwrap();
     let (ty, body) = wire::read_message(&mut s, 4096).unwrap();
     let mut f = Fields::new(&body);
-    assert_eq!((ty, f.u32().unwrap(), f.str().unwrap()), (wire::ERROR, 0, "version".to_string()));
+    assert_eq!(
+        (ty, f.u32().unwrap(), f.str().unwrap()),
+        (wire::ERROR, 0, "version".to_string())
+    );
 
     // An unknown authentication method: one Error, code "auth".
     let mut s = TcpStream::connect(&server.addr).unwrap();
@@ -234,7 +275,10 @@ fn wrong_clients_are_turned_away() {
     wire::write_message(&mut s, wire::HELLO, &hello.0).unwrap();
     let (ty, body) = wire::read_message(&mut s, 4096).unwrap();
     let mut f = Fields::new(&body);
-    assert_eq!((ty, f.u32().unwrap(), f.str().unwrap()), (wire::ERROR, 0, "auth".to_string()));
+    assert_eq!(
+        (ty, f.u32().unwrap(), f.str().unwrap()),
+        (wire::ERROR, 0, "auth".to_string())
+    );
 }
 
 #[test]
@@ -259,7 +303,9 @@ fn reload_reaches_every_connection() {
     std::fs::write(csv.join("edges.csv"), "from,to,kind\nx,y,uses\n").unwrap();
     ambitdb::format::write(&ambitdb::graph::load_dir(&csv).unwrap(), &db).unwrap();
     match a.ask("reload", &[]) {
-        Answer::Table { note, .. } => assert_eq!(note.as_deref(), Some("reloaded: 2 things, 1 connections")),
+        Answer::Table { note, .. } => {
+            assert_eq!(note.as_deref(), Some("reloaded: 2 things, 1 connections"))
+        }
         e => panic!("{e:?}"),
     }
 
