@@ -1,0 +1,292 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/ambit-logo-dark.svg">
+  <img alt="ambit, the access graph database" src="assets/brand/ambit-logo.svg" height="120">
+</picture>
+
+**Who can reach what: today, or on any day in the past.**
+
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-7C3AED?style=flat-square)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-stable-7C3AED?style=flat-square&logo=rust)](https://www.rust-lang.org)
+[![Status: prototype](https://img.shields.io/badge/status-prototype-8C959F?style=flat-square)](#status)
+
+[Quickstart](#quickstart) · [Guide](docs/GUIDE.md) · [Protocol](docs/PROTOCOL.md) · [Benchmarks](#benchmarks) · [How it works](#how-it-works)
+
+</div>
+
+> [!WARNING]
+> AmbitDB is an early prototype. The file format, the query language and the wire protocol can
+> still change before 1.0. Keep your source CSVs.
+
+AmbitDB is a small, fast database for one kind of question: **who can reach what**. You give it
+things (keys, people, roles, groups, servers, databases) and the connections between them, each
+with the dates it was true. AmbitDB follows the chains, and tells you:
+
+- **what** a key or person can reach, today or on any past day,
+- **how**: the exact path, hop by hop, with the dates of each connection,
+- **what changed** between two days, and **which connection caused it**.
+
+It runs as a single binary: a CLI and shell for people, and a server with its own binary protocol
+for programs.
+
+## See it
+
+A tiny company. Dotted arrows have ended; every arrow knows when it started.
+
+```mermaid
+flowchart LR
+  key["CI deploy key"] -->|"uses · since Nov 3"| deploy["Deploy role"]
+  deploy -->|"deploys to"| build["Build server"]
+  deploy -->|"reads secrets · since Nov 17"| vault["Secrets vault"]
+  vault -->|"holds password"| db[("Customer database")]
+  dev["Developer"] -->|"member of"| eng["Engineering group"]
+  con["Contractor"] -->|"member of · since Nov 24"| eng
+  eng -.->|"temporary admin · Nov 10 → 24"| admin["Admin role"]
+  admin -->|"reads and writes"| db
+  admin -->|"manages"| bucket["Backup bucket"]
+  eng -->|"pushes code"| repo["Source code"]
+```
+
+What can the CI key reach, now and on November 10?
+
+```console
+$ ambitdb shell examples/company
+ambitdb> reach from "CI deploy key"
+id      name               type      rules
+──────  ─────────────────  ────────  ─────
+deploy  Deploy role        role      any
+build   Build server       server    any
+vault   Secrets vault      vault     any
+db      Customer database  database  any
+(4 rows, 0.1 ms) CI deploy key reaches 4 things
+
+ambitdb> reach from "CI deploy key" at 2026-11-10
+id      name          type    rules
+──────  ────────────  ──────  ─────
+deploy  Deploy role   role    any
+build   Build server  server  any
+(2 rows, 0.0 ms) CI deploy key reaches 2 things on 2026-11-10
+```
+
+How does it get to the customer database?
+
+```console
+ambitdb> paths from key to db
+step  from           connection           to                 started     ended
+────  ─────────────  ───────────────────  ─────────────────  ──────────  ─────
+1     CI deploy key  -[uses]->            Deploy role        2026-11-03
+2     Deploy role    -[reads secrets]->   Secrets vault      2026-11-17
+3     Secrets vault  -[holds password]->  Customer database  2026-11-03
+(3 rows, 0.0 ms) rule: any
+```
+
+Who gained or lost a way into the customer database since November 10, and why?
+
+```console
+$ ambitdb diff examples/company --since 2026-11-10 --to "Customer database"
+Paths to Customer database, between 2026-11-10 and today: 2 gained one, 2 lost one.
+  + Deploy role
+      Deploy role -[reads secrets]-> Secrets vault -[holds password]-> Customer database
+      cause: Deploy role -[reads secrets]-> Secrets vault, started 2026-11-17
+  + CI deploy key
+      CI deploy key -[uses]-> Deploy role -[reads secrets]-> Secrets vault -[holds password]-> Customer database
+      cause: Deploy role -[reads secrets]-> Secrets vault, started 2026-11-17
+  - Developer
+      Developer -[member of]-> Engineering group -[temporary admin]-> Admin role -[reads and writes]-> Customer database
+      cause: Engineering group -[temporary admin]-> Admin role, ended 2026-11-24
+  - Engineering group
+      Engineering group -[temporary admin]-> Admin role -[reads and writes]-> Customer database
+      cause: Engineering group -[temporary admin]-> Admin role, ended 2026-11-24
+```
+
+Every output above is real; the data is in [`examples/company`](examples/company).
+
+## Why AmbitDB
+
+- **Time travel is built in.** Every connection carries the day it started and the day it ended,
+  so one file holds the whole history. Ask about any day without snapshots, and record each day's
+  state with one command (`ambitdb sync`).
+- **Answers come with reasons.** `paths` shows the chain hop by hop; `diff` names the connection
+  whose start or end changed the answer.
+- **Rules say which chains count.** "A person, through any number of nested groups, to a role, to
+  what the role holds" is a few lines of TOML, not a recursive query
+  ([rules](docs/GUIDE.md#rules)).
+- **Fast where it matters.** On a 1.1M-connection graph, a lookup over the network takes 0.07 ms
+  (11x faster than PostgreSQL) and every access pair is computed in 0.3 s
+  ([benchmarks](#benchmarks)).
+- **Small.** One Rust binary and one data file. A `.ambit` file is memory-mapped, not loaded, so it
+  opens in milliseconds at any size.
+
+## Quickstart
+
+**1. Install** (needs [Rust](https://rustup.rs)):
+
+```sh
+cargo install --git https://github.com/ambitdb/ambitdb
+```
+
+**2. Load your data.** Two CSV files: things (`id,type,name`) and connections
+(`from,to,kind,start,end`). See [data files](docs/GUIDE.md#data-files).
+
+```sh
+ambitdb import my-data/ --out company.ambit
+```
+
+**3. Ask.**
+
+```sh
+ambitdb shell company.ambit
+ambitdb> reach from alice at 2026-06-01 why
+```
+
+**4. Serve it to your programs.**
+
+```console
+$ ambitdb serve company.ambit --rules rules.toml --listen
+AmbitDB 0.1.0 listening on 127.0.0.1:7744: 475000 things, 1093522 connections
+```
+
+Programs connect on port 7744 and speak AmbitDB's binary protocol, documented byte by byte in
+[docs/PROTOCOL.md](docs/PROTOCOL.md): typed result tables, row batches, `$1` parameters, and
+versioned handshakes. Drivers are on the [roadmap](#status).
+
+Want something to play with? `ambitdb generate demo/ --people 100000` writes a realistic company
+of any size, with its rules.
+
+## Benchmarks
+
+The same questions, on the same generated company, against four databases people already use for
+this. Every engine's answers are checked against AmbitDB's, and every answer matched.
+
+**One lookup:** *what can this key or person reach on June 1?*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/bench/reach-dark.svg">
+  <img alt="Reach, median time per query" src="assets/bench/reach.svg" width="760">
+</picture>
+
+**Time travel:** *who gained or lost access to this permission since June 1?*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/bench/diff-dark.svg">
+  <img alt="Diff, median time per query" src="assets/bench/diff.svg" width="760">
+</picture>
+
+**Everything at once:** *every (key or person, permission) pair, today.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/bench/pairs-dark.svg">
+  <img alt="All pairs, total time" src="assets/bench/pairs.svg" width="760">
+</picture>
+
+At 100,000 people (475,000 things, 1.1M connections):
+
+| | Reach (median) | Diff (median) | All pairs | Load from CSV | Size on disk |
+|---|---|---|---|---|---|
+| **AmbitDB** server | **0.07 ms** | **0.14 ms** | **0.30 s** | 0.5 s | 64 MB |
+| PostgreSQL 17 | 0.76 ms | 2.1 ms | 125 s | 2.8 s | 163 MB |
+| DuckDB 2.0 | 12 ms | 27 ms | 0.83 s | **0.2 s** | **14 MB** |
+| Neo4j 5.26 | 68 ms | 7.0 ms | 82 s | 23.5 s | 687 MB |
+| Kuzu 0.11 | 380 ms | 661 ms | 29 s | 1.0 s | 81 MB |
+
+Where AmbitDB does not win: **DuckDB loads faster and stores the same data in a quarter of the
+space**, because it compresses its columns and AmbitDB stores the graph uncompressed so it can be
+memory-mapped as is. Run as a one-off CLI command instead of a server, AmbitDB pays about 5 ms to
+start a process per query (18 ms per reach at this size), so use the server, or the shell, for
+many small questions. Full results, including 10,000 people, p99 and the CLI, are in
+[`bench/results/2026-12-01.md`](bench/results/2026-12-01.md).
+
+<details>
+<summary><b>How this was measured</b></summary>
+
+- **Data:** `ambitdb generate --people 10000` and `100000` (seed 1): people in nested groups (10
+  levels, a few loops), keys, roles, policies, permissions, resources; about 10% of connections
+  already ended. The four rules are the ones `generate` writes.
+- **Questions:** 200 random people and keys for reach (on 2026-06-01), 50 random permissions for
+  diff (2026-06-01 against today), the same for every engine. Five warm-up queries per engine are
+  not timed.
+- **Same answers:** every count from every engine is compared with AmbitDB's; all matched.
+- **AmbitDB** runs as `ambitdb serve --listen` and is asked over TCP in its binary protocol, with
+  one connection kept open. Diff asks for counts only (`limit 0`), the same work the others do.
+- **PostgreSQL 17** and **Neo4j 5.26 Community** run in Docker (4 GB shared buffers / 4 GB heap
+  and page cache), with indexes on every lookup column. Their times include the network
+  trip into Docker's virtual machine, which native installs would not pay. Neo4j Community runs each query on one thread; its parallel
+  runtime is in the Enterprise edition only.
+- **DuckDB 2.0** and **Kuzu 0.11** run embedded in the benchmark's Python process, on all cores.
+- **Queries:** SQL engines get recursive CTEs written for these four rules; graph engines get
+  idiomatic Cypher, with one node label per type and one relationship type per kind. All queries
+  are in [`bench/run.py`](bench/run.py); improvements that make another engine faster are welcome.
+- **Machine:** Apple M3 Pro, 11 cores, 36 GB, macOS 26.5. One run, 2026-12-01.
+- **Reproduce:** `uv run bench/run.py && python3 bench/charts.py` regenerates the results and
+  these charts.
+
+</details>
+
+## How it works
+
+```mermaid
+flowchart LR
+  csv["nodes.csv<br/>edges.csv"] -->|"ambitdb import"| file[(".ambit file<br/>memory-mapped")]
+  daily["today's export"] -->|"ambitdb sync"| log[("change log")]
+  file --> engine["engine<br/>rules → state machines<br/>dated walks"]
+  log --> engine
+  engine --> cli["CLI and shell"]
+  engine --> server["server :7744<br/>binary protocol"]
+  server --> apps["your programs"]
+```
+
+- **Packed graph.** Things are numbers; each thing's connections sit side by side in memory
+  (compressed sparse row), so following a connection is an array read.
+- **Dates are integers.** Each connection has a start and end day, so "was it alive on day D?" is
+  two comparisons.
+- **Rules become state machines.** A walk is breadth-first over (thing, position in the rule),
+  which is how "groups, then a role" works and how loops in the data are survived.
+- **Diff walks backward.** `diff --to Y` walks back from Y once per day instead of forward from
+  every possible start, and a cause is a connection on the path that did not exist on the other day.
+- **Open in milliseconds.** A `.ambit` file is the graph written exactly as it sits in memory; it
+  is mapped, not parsed. Changes go to a checksummed log with one writer at a time.
+- **All cores for bulk work.** `pairs` spreads starts over every core; the output is the same for
+  any thread count.
+
+More in the [guide](docs/GUIDE.md#how-it-works).
+
+## How it compares
+
+| If you use | It is great at | AmbitDB is different because |
+|---|---|---|
+| **SpiceDB, OpenFGA** | Answering "may X do Y on Z?" inside your app, at scale, from a schema you design. | It analyzes access you already have, from the systems you export, including **any past day** and **what changed**. It complements an authorization service; it does not replace one. |
+| **Neo4j, Kuzu** | General graph queries in Cypher. | It does one kind of question, with dates on every connection and rules for valid chains, and runs it faster ([benchmarks](#benchmarks)). |
+| **PostgreSQL, DuckDB** | Everything relational. | Access chains are recursive queries there, and history means writing date filters into every join. Here it is `at 2026-06-01`. |
+
+## Status
+
+AmbitDB is an **early prototype**, built in the open.
+
+| Works today | Next |
+|---|---|
+| CSV import, `.ambit` files, change log (`sync`, `apply`, `compact`) | Rust and Python drivers |
+| Query language: `reach`, `paths`, `diff`, `pairs`, `stats` | Passwords and TLS for the server |
+| Rules with nested groups, filters, backward steps | Changes through the server |
+| Shell, one-shot queries (table, CSV, JSON) | More benchmarks, larger graphs |
+| Network server with its own binary protocol | 1.0: a stable file format and protocol |
+
+Versions before 1.0 do not promise a stable file format: re-import from CSV after upgrading.
+
+## Contributing
+
+Issues and pull requests are welcome. To build and test:
+
+```sh
+cargo test --release
+```
+
+To rerun the benchmarks (needs [uv](https://docs.astral.sh/uv/) and Docker for PostgreSQL and Neo4j):
+
+```sh
+uv run bench/run.py && python3 bench/charts.py
+```
+
+## License
+
+[Apache-2.0](LICENSE)

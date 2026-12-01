@@ -1,0 +1,12 @@
+id,type,name,exposure
+key,key,CI deploy key,public
+dev,person,Developer,
+con,person,Contractor,public
+deploy,role,Deploy role,
+admin,role,Admin role,
+eng,group,Engineering group,
+build,server,Build server,
+vault,vault,Secrets vault,
+db,database,Customer database,
+bucket,bucket,Backup bucket,
+repo,repo,Source code,

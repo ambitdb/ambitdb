@@ -1,0 +1,10 @@
+/target
+# Exported or generated datasets never go into git.
+/data
+
+# Benchmark datasets and engine stores (results/ is kept).
+/bench/data
+
+# Logo drafts stay local; the final logo is in assets/brand.
+/assets/logo/
+__pycache__/

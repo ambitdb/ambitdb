@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 244" width="760" height="244" role="img" aria-label="Median time · 100,000 people, 1.1M connections · lower is better">
+<style>.t{font:13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;fill:#f0f6fc} .m{font:12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;fill:#9198a1} .b{font-weight:600} .grid{stroke:#262c36;stroke-width:1} .us{fill:#8B5CF6} .them{fill:#6E7681}</style>
+<text class="m" x="162" y="20">Median time · 100,000 people, 1.1M connections · lower is better</text>
+<line class="grid" x1="162.0" x2="162.0" y1="32" y2="214"/>
+<text class="m" x="162.0" y="232" text-anchor="middle">0.01 ms</text>
+<line class="grid" x1="249.6" x2="249.6" y1="32" y2="214"/>
+<text class="m" x="249.6" y="232" text-anchor="middle">0.10 ms</text>
+<line class="grid" x1="337.2" x2="337.2" y1="32" y2="214"/>
+<text class="m" x="337.2" y="232" text-anchor="middle">1.0 ms</text>
+<line class="grid" x1="424.8" x2="424.8" y1="32" y2="214"/>
+<text class="m" x="424.8" y="232" text-anchor="middle">10 ms</text>
+<line class="grid" x1="512.4" x2="512.4" y1="32" y2="214"/>
+<text class="m" x="512.4" y="232" text-anchor="middle">100 ms</text>
+<line class="grid" x1="600.0" x2="600.0" y1="32" y2="214"/>
+<text class="m" x="600.0" y="232" text-anchor="middle">1.0 s</text>
+<text class="t b" x="150" y="53" text-anchor="end">AmbitDB</text>
+<path class="us" d="M162.0,40.0 H258.2 Q262.2,40.0 262.2,44.0 V52.0 Q262.2,56.0 258.2,56.0 H162.0 Z"/>
+<text class="t b" x="270.2" y="53">0.14 ms</text>
+<text class="t" x="150" y="87" text-anchor="end">PostgreSQL</text>
+<path class="them" d="M162.0,74.0 H361.1 Q365.1,74.0 365.1,78.0 V86.0 Q365.1,90.0 361.1,90.0 H162.0 Z"/>
+<text class="t" x="373.1" y="87">2.1 ms</text>
+<text class="t" x="150" y="121" text-anchor="end">Neo4j</text>
+<path class="them" d="M162.0,108.0 H407.4 Q411.4,108.0 411.4,112.0 V120.0 Q411.4,124.0 407.4,124.0 H162.0 Z"/>
+<text class="t" x="419.4" y="121">7.0 ms</text>
+<text class="t" x="150" y="155" text-anchor="end">DuckDB</text>
+<path class="them" d="M162.0,142.0 H458.4 Q462.4,142.0 462.4,146.0 V154.0 Q462.4,158.0 458.4,158.0 H162.0 Z"/>
+<text class="t" x="470.4" y="155">27 ms</text>
+<text class="t" x="150" y="189" text-anchor="end">Kuzu</text>
+<path class="them" d="M162.0,176.0 H580.3 Q584.3,176.0 584.3,180.0 V188.0 Q584.3,192.0 580.3,192.0 H162.0 Z"/>
+<text class="t" x="592.3" y="189">661 ms</text>
+</svg>

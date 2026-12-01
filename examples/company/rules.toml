@@ -1,0 +1,35 @@
+# Example rules for the made-up company.
+
+# Access that goes through a role: zero or more group memberships, then a role,
+# then anything the role reaches.
+[[rule]]
+name = "through-a-role"
+start = { type = ["key", "person"] }
+
+  [[rule.step]]
+  kind = "member of"
+  to = "group"
+  repeat = { min = 0 }
+
+  [[rule.step]]
+  to = "role"
+
+  [[rule.step]]
+  repeat = { min = 0 }
+
+# Everything with a path into the customer database: walk the arrows backward.
+[[rule]]
+name = "into-the-database"
+start = { type = "database" }
+
+  [[rule.step]]
+  dir = "in"
+  repeat = { min = 1 }
+
+# Public things only: the same as following any path, but the start must be public.
+[[rule]]
+name = "from-public"
+start = { where = { exposure = "public" } }
+
+  [[rule.step]]
+  repeat = { min = 1 }
