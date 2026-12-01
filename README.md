@@ -112,8 +112,9 @@ Every output above is real; the data is in [`examples/company`](examples/company
 - **Rules say which chains count.** "A person, through any number of nested groups, to a role, to
   what the role holds" is a few lines of TOML, not a recursive query
   ([rules](docs/GUIDE.md#rules)).
-- **Fast where it matters.** On a 1.1M-connection graph, a lookup over the network takes 0.07 ms
-  (11x faster than PostgreSQL) and every access pair is computed in 0.3 s
+- **Fast where it matters.** On a graph of 1 million people and 10.9 million connections, a
+  lookup over the network takes 0.1 ms (9x faster than PostgreSQL), and all 319 million access
+  pairs are computed in 4.2 s, where PostgreSQL, Neo4j and Kuzu could not finish
   ([benchmarks](#benchmarks)).
 - **Small.** One Rust binary and one data file. A `.ambit` file is memory-mapped, not loaded, so it
   opens in milliseconds at any size.
@@ -156,8 +157,9 @@ of any size, with its rules.
 
 ## Benchmarks
 
-The same questions, on the same generated company, against four databases people already use for
-this. Every engine's answers are checked against AmbitDB's, and every answer matched.
+The same questions, on the same generated company of **1 million people and 10.9 million
+connections**, against four databases people already use for this. Every engine's answers are
+checked against AmbitDB's, and every answer matched.
 
 **One lookup:** *what can this key or person reach on June 1?*
 
@@ -180,29 +182,35 @@ this. Every engine's answers are checked against AmbitDB's, and every answer mat
   <img alt="All pairs, total time" src="assets/bench/pairs.svg" width="760">
 </picture>
 
-At 100,000 people (475,000 things, 1.1M connections):
+At 1,000,000 people (4.75M things, 10.9M connections):
 
 | | Reach (median) | Diff (median) | All pairs | Load from CSV | Size on disk |
 |---|---|---|---|---|---|
-| **AmbitDB** server | **0.07 ms** | **0.14 ms** | **0.30 s** | 0.5 s | 64 MB |
-| PostgreSQL 17 | 0.76 ms | 2.1 ms | 125 s | 2.8 s | 163 MB |
-| DuckDB 2.0 | 12 ms | 27 ms | 0.83 s | **0.2 s** | **14 MB** |
-| Neo4j 5.26 | 68 ms | 7.0 ms | 82 s | 23.5 s | 687 MB |
-| Kuzu 0.11 | 380 ms | 661 ms | 29 s | 1.0 s | 81 MB |
+| **AmbitDB** server | **0.10 ms** | **0.14 ms** | **4.2 s** | 6.8 s | 644 MB |
+| PostgreSQL 17 | 0.86 ms | 2.0 ms | failed: temporary files over 8 GB | 30 s | 1.6 GB |
+| DuckDB 2.0 | 33 ms | 156 ms | 21 s | **0.9 s** | **159 MB** |
+| Neo4j 5.26 | 700 ms | 3.0 ms | failed: out of memory | 244 s | 6.4 GB |
+| Kuzu 0.11 | 6.8 s | 7.1 s | failed: out of memory | 3.8 s | 580 MB |
 
-Where AmbitDB does not win: **DuckDB loads faster and stores the same data in a quarter of the
-space**, because it compresses its columns and AmbitDB stores the graph uncompressed so it can be
-memory-mapped as is. Run as a one-off CLI command instead of a server, AmbitDB pays about 5 ms to
-start a process per query (18 ms per reach at this size), so use the server, or the shell, for
-many small questions. Full results, including 10,000 people, p99 and the CLI, are in
-[`bench/results/2026-12-01.md`](bench/results/2026-12-01.md).
+All pairs means 319 million (key or person, permission) pairs. On this machine PostgreSQL, Neo4j
+and Kuzu stopped with the errors above; with more memory or disk they may finish, in minutes rather
+than seconds (at 100,000 people they took 125 s, 82 s and 29 s, against AmbitDB's 0.3 s).
+
+Where AmbitDB does not win: **DuckDB loads 7x faster and stores the same data in a quarter of the
+space**, because it compresses its columns, while AmbitDB stores the graph uncompressed so it can
+be memory-mapped as is. Run as a one-off CLI command instead of a server, AmbitDB pays a few
+milliseconds to start a process per query (9.5 ms per reach at this size), so use the server, or
+the shell, for many small questions.
+
+Full results, with p99 and the CLI: [1 million people](bench/results/2026-12-01-1m.md),
+[10,000 and 100,000 people](bench/results/2026-12-01.md).
 
 <details>
 <summary><b>How this was measured</b></summary>
 
-- **Data:** `ambitdb generate --people 10000` and `100000` (seed 1): people in nested groups (10
-  levels, a few loops), keys, roles, policies, permissions, resources; about 10% of connections
-  already ended. The four rules are the ones `generate` writes.
+- **Data:** `ambitdb generate --people 1000000` (seed 1; also 10,000 and 100,000): people in
+  nested groups (10 levels, a few loops), keys, roles, policies, permissions, resources; about 10%
+  of connections already ended. The four rules are the ones `generate` writes.
 - **Questions:** 200 random people and keys for reach (on 2026-06-01), 50 random permissions for
   diff (2026-06-01 against today), the same for every engine. Five warm-up queries per engine are
   not timed.
@@ -211,13 +219,18 @@ many small questions. Full results, including 10,000 people, p99 and the CLI, ar
   one connection kept open. Diff asks for counts only (`limit 0`), the same work the others do.
 - **PostgreSQL 17** and **Neo4j 5.26 Community** run in Docker (4 GB shared buffers / 4 GB heap
   and page cache), with indexes on every lookup column. Their times include the network
-  trip into Docker's virtual machine, which native installs would not pay. Neo4j Community runs each query on one thread; its parallel
-  runtime is in the Enterprise edition only.
+  trip into Docker's virtual machine, which native installs would not pay. Neo4j Community runs
+  each query on one thread; its parallel runtime is in the Enterprise edition only. PostgreSQL's
+  temporary files are capped at 8 GB (`temp_file_limit`) so a runaway query cannot fill the disk.
+- **All pairs** is stopped after 10 minutes. An engine whose all-pairs query fails is still
+  measured on reach and diff.
 - **DuckDB 2.0** and **Kuzu 0.11** run embedded in the benchmark's Python process, on all cores.
 - **Queries:** SQL engines get recursive CTEs written for these four rules; graph engines get
   idiomatic Cypher, with one node label per type and one relationship type per kind. All queries
   are in [`bench/run.py`](bench/run.py); improvements that make another engine faster are welcome.
-- **Machine:** Apple M3 Pro, 11 cores, 36 GB, macOS 26.5. One run, 2026-12-01.
+- **Machine:** Apple M3 Pro, 11 cores, 36 GB, macOS 26.5, 2026-12-01. At 1 million people,
+  PostgreSQL, Neo4j and Kuzu come from a second run on the same data, after the harness was changed
+  to keep measuring reach and diff when all pairs fails; AmbitDB's answers were identical in both.
 - **Reproduce:** `uv run bench/run.py && python3 bench/charts.py` regenerates the results and
   these charts.
 

@@ -49,6 +49,16 @@ def style(theme: str) -> str:
     )
 
 
+def why_failed(error: str) -> str:
+    """A short, true reason for a bar that has no time."""
+    e = error.lower()
+    if "temp_file_limit" in e or "no space left" in e:
+        return "failed: temporary files passed the 8 GB limit"
+    if "memory" in e:
+        return "failed: out of memory"
+    return "failed"
+
+
 def fmt(ms: float) -> str:
     if ms >= 1000:
         s = ms / 1000
@@ -70,8 +80,8 @@ def bar_path(x0: float, y: float, x1: float, h: float, r: float = 4) -> str:
 
 
 def chart(title: str, rows: list[tuple[str, float | None, bool]], theme: str) -> str:
-    """rows: (engine, milliseconds or None for a timeout, is_ambitdb). Fastest first."""
-    vals = [v for _, v, _ in rows if v]
+    """rows: (engine, milliseconds or a reason it has none, is_ambitdb). Fastest first."""
+    vals = [v for _, v, _ in rows if isinstance(v, float)]
     # Start the scale a decade below the fastest bar when it sits near a power of ten, so the
     # fastest engine still gets a visible bar.
     m = math.log10(min(vals))
@@ -101,8 +111,8 @@ def chart(title: str, rows: list[tuple[str, float | None, bool]], theme: str) ->
         y = TOP + i * ROW_H
         cls = "t b" if us else "t"
         out.append(f'<text class="{cls}" x="{LABEL_X}" y="{y + BAR_H - 3}" text-anchor="end">{name}</text>')
-        if v is None:
-            out.append(f'<text class="m" x="{BAR_X0 + 6}" y="{y + BAR_H - 3}">did not finish</text>')
+        if isinstance(v, str):
+            out.append(f'<text class="m" x="{BAR_X0 + 6}" y="{y + BAR_H - 3}">{v}</text>')
             continue
         x1 = max(x(v), BAR_X0 + 3)
         out.append(f'<path class="{"us" if us else "them"}" d="{bar_path(BAR_X0, y, x1, BAR_H)}"/>')
@@ -126,10 +136,16 @@ def main():
             if not e or "error" in e:
                 continue
             v = e.get(field)
+            v = float(v) if isinstance(v, (int, float)) else v
             if field == "pairs_s":
-                v = None if e.get("pairs") == "timeout" else v * 1e3
+                if e.get("pairs") == "timeout":
+                    v = "did not finish in 10 min"
+                elif e.get("pairs") == "failed":
+                    v = why_failed(e.get("pairs_error", ""))
+                else:
+                    v = v * 1e3
             r.append((label, v, key == "ambitdb-server"))
-        return sorted(r, key=lambda t: (t[1] is None, t[1] or 0))
+        return sorted(r, key=lambda t: (isinstance(t[1], str), t[1] if isinstance(t[1], float) else 0))
 
     charts = {
         "reach": ("reach_p50_ms", f"Median time · {who} · lower is better"),
