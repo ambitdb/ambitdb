@@ -662,13 +662,15 @@ class Postgres(SetDiff):
         return self.conn.execute("SHOW server_version").fetchone()[0] if self.conn else "17"
 
     def _start(self):
-        sh("docker", "rm", "-f", self.container, check=False)
+        sh("docker", "rm", "-f", "-v", self.container, check=False)
         sh(
             "docker", "run", "-d", "--name", self.container, "-e", "POSTGRES_PASSWORD=bench",
             "-p", f"{self.port}:5432", "--shm-size=2g", "postgres:17",
             "-c", "shared_buffers=4GB", "-c", "work_mem=256MB", "-c", "effective_cache_size=16GB",
             "-c", "max_parallel_workers_per_gather=8", "-c", "max_wal_size=8GB",
             "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "jit=off",
+            # Fail a query cleanly before its temporary files fill the disk Docker shares.
+            "-c", "temp_file_limit=8GB",
         )
         for _ in range(120):
             try:
@@ -721,7 +723,7 @@ class Postgres(SetDiff):
     def close(self):
         if self.conn:
             self.conn.close()
-        sh("docker", "rm", "-f", self.container, check=False)
+        sh("docker", "rm", "-f", "-v", self.container, check=False)
 
 
 class Neo4j(SetDiff):
@@ -742,7 +744,7 @@ class Neo4j(SetDiff):
         return self.driver.execute_query("CALL dbms.components() YIELD versions RETURN versions[0]").records[0][0]
 
     def _start(self):
-        sh("docker", "rm", "-f", self.container, check=False)
+        sh("docker", "rm", "-f", "-v", self.container, check=False)
         sh(
             "docker", "run", "-d", "--name", self.container, "-p", f"{self.port}:7687",
             "-v", f"{DATA}:/var/lib/neo4j/import",
@@ -813,7 +815,7 @@ class Neo4j(SetDiff):
     def close(self):
         if self.driver:
             self.driver.close()
-        sh("docker", "rm", "-f", self.container, check=False)
+        sh("docker", "rm", "-f", "-v", self.container, check=False)
 
 
 class Kuzu(SetDiff):
@@ -985,6 +987,7 @@ def bench_size(people: int, engines: list[str], args) -> dict:
             r["version"] = eng.version()
             print(f"    load {r['load_s']:.2f} s, {r['size_bytes'] / 1e6:.1f} MB")
 
+            # A failure here is a result for this workload only; reach and diff still run.
             t = time.perf_counter()
             try:
                 r["pairs"] = eng.pairs()
@@ -993,6 +996,11 @@ def bench_size(people: int, engines: list[str], args) -> dict:
             except Timeout:
                 r["pairs"] = "timeout"
                 print(f"    pairs: timed out after {PAIRS_TIMEOUT:.0f} s")
+            except Exception as e:  # out of memory or disk, typically
+                r["pairs"] = "failed"
+                r["pairs_error"] = f"{type(e).__name__}: {e}"[:300]
+                r["pairs_s_until_failure"] = time.perf_counter() - t
+                print(f"    pairs: failed after {r['pairs_s_until_failure']:.0f} s: {r['pairs_error'][:120]}")
 
             # A few untimed queries first, so caches are warm for every engine alike.
             for s in reach_starts[:5]:
@@ -1029,7 +1037,7 @@ def bench_size(people: int, engines: list[str], args) -> dict:
         if key == "ambitdb" or not truth:
             continue
         wrong = []
-        if r.get("pairs") not in (None, "timeout") and r["pairs"] != truth.get("pairs"):
+        if r.get("pairs") not in (None, "timeout", "failed") and r["pairs"] != truth.get("pairs"):
             wrong.append(f"pairs {r['pairs']} vs {truth.get('pairs')}")
         for field in ("reach", "diff"):
             for q, v in r.get(field, {}).items():
@@ -1068,7 +1076,7 @@ def markdown(results: dict) -> str:
             if "error" in r:
                 lines.append(f"| {ENGINES[key].name} | error: {r['error'][:60]} |" + " |" * 8)
                 continue
-            pairs = "timeout" if r.get("pairs") == "timeout" else fmt_ms(r.get("pairs_s", 0) * 1e3)
+            pairs = {"timeout": "timeout", "failed": "failed"}.get(r.get("pairs"), None) or fmt_ms(r.get("pairs_s", 0) * 1e3)
             same = "reference" if key == "ambitdb" else ("yes" if not r.get("mismatches") else f"**no ({len(r['mismatches'])})**")
             lines.append(
                 f"| {ENGINES[key].name} {r.get('version', '')} | {r['load_s']:.1f} s | {r['size_bytes'] / 1e6:.0f} MB | {pairs} "

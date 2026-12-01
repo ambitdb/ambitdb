@@ -1,29 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 244" width="760" height="244" role="img" aria-label="Total time · 100,000 people, 1.1M connections · lower is better">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 244" width="760" height="244" role="img" aria-label="Total time · 1,000,000 people, 10.9M connections · lower is better">
 <style>.t{font:13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;fill:#1f2328} .m{font:12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;fill:#59636e} .b{font-weight:600} .grid{stroke:#eaeef2;stroke-width:1} .us{fill:#7C3AED} .them{fill:#8C959F}</style>
-<text class="m" x="162" y="20">Total time · 100,000 people, 1.1M connections · lower is better</text>
+<text class="m" x="162" y="20">Total time · 1,000,000 people, 10.9M connections · lower is better</text>
 <line class="grid" x1="162.0" x2="162.0" y1="32" y2="214"/>
-<text class="m" x="162.0" y="232" text-anchor="middle">100 ms</text>
-<line class="grid" x1="271.5" x2="271.5" y1="32" y2="214"/>
-<text class="m" x="271.5" y="232" text-anchor="middle">1.0 s</text>
+<text class="m" x="162.0" y="232" text-anchor="middle">1.0 s</text>
 <line class="grid" x1="381.0" x2="381.0" y1="32" y2="214"/>
 <text class="m" x="381.0" y="232" text-anchor="middle">10 s</text>
-<line class="grid" x1="490.5" x2="490.5" y1="32" y2="214"/>
-<text class="m" x="490.5" y="232" text-anchor="middle">100 s</text>
 <line class="grid" x1="600.0" x2="600.0" y1="32" y2="214"/>
-<text class="m" x="600.0" y="232" text-anchor="middle">1000 s</text>
+<text class="m" x="600.0" y="232" text-anchor="middle">100 s</text>
 <text class="t b" x="150" y="53" text-anchor="end">AmbitDB</text>
-<path class="us" d="M162.0,40.0 H210.7 Q214.7,40.0 214.7,44.0 V52.0 Q214.7,56.0 210.7,56.0 H162.0 Z"/>
-<text class="t b" x="222.7" y="53">303 ms</text>
+<path class="us" d="M162.0,40.0 H294.3 Q298.3,40.0 298.3,44.0 V52.0 Q298.3,56.0 294.3,56.0 H162.0 Z"/>
+<text class="t b" x="306.3" y="53">4.2 s</text>
 <text class="t" x="150" y="87" text-anchor="end">DuckDB</text>
-<path class="them" d="M162.0,74.0 H258.8 Q262.8,74.0 262.8,78.0 V86.0 Q262.8,90.0 258.8,90.0 H162.0 Z"/>
-<text class="t" x="270.8" y="87">833 ms</text>
-<text class="t" x="150" y="121" text-anchor="end">Kuzu</text>
-<path class="them" d="M162.0,108.0 H427.9 Q431.9,108.0 431.9,112.0 V120.0 Q431.9,124.0 427.9,124.0 H162.0 Z"/>
-<text class="t" x="439.9" y="121">29 s</text>
+<path class="them" d="M162.0,74.0 H447.3 Q451.3,74.0 451.3,78.0 V86.0 Q451.3,90.0 447.3,90.0 H162.0 Z"/>
+<text class="t" x="459.3" y="87">21 s</text>
+<text class="t" x="150" y="121" text-anchor="end">PostgreSQL</text>
+<text class="m" x="168" y="121">failed: temporary files passed the 8 GB limit</text>
 <text class="t" x="150" y="155" text-anchor="end">Neo4j</text>
-<path class="them" d="M162.0,142.0 H477.3 Q481.3,142.0 481.3,146.0 V154.0 Q481.3,158.0 477.3,158.0 H162.0 Z"/>
-<text class="t" x="489.3" y="155">82 s</text>
-<text class="t" x="150" y="189" text-anchor="end">PostgreSQL</text>
-<path class="them" d="M162.0,176.0 H497.0 Q501.0,176.0 501.0,180.0 V188.0 Q501.0,192.0 497.0,192.0 H162.0 Z"/>
-<text class="t" x="509.0" y="189">125 s</text>
+<text class="m" x="168" y="155">failed: out of memory</text>
+<text class="t" x="150" y="189" text-anchor="end">Kuzu</text>
+<text class="m" x="168" y="189">failed: out of memory</text>
 </svg>
