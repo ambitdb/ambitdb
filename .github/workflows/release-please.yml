@@ -1,0 +1,43 @@
+# Each merge to main updates an open "chore(main): release X.Y.Z" PR: the next version (from the
+# feat:/fix: commit titles since the last release), the Cargo.toml bump and the CHANGELOG.
+# Merging that PR tags vX.Y.Z, creates the GitHub release, and runs release.yml to attach the
+# binaries and push the Docker image.
+name: Release Please
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      created: ${{ steps.rp.outputs.release_created }}
+      tag: ${{ steps.rp.outputs.tag_name }}
+    steps:
+      - id: rp
+        uses: googleapis/release-please-action@v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # A tag pushed with the workflow token does not start other workflows, so call release.yml here.
+  publish:
+    needs: release-please
+    if: needs.release-please.outputs.created == 'true'
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag }}
+    permissions:
+      contents: write
+      packages: write

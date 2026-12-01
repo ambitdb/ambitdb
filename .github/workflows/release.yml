@@ -1,4 +1,5 @@
-# Pushing a tag such as v0.1.0 publishes a release:
+# Publishes a release for a tag such as v0.1.0. release-please.yml calls this after merging a release
+# PR; pushing a v* tag by hand also works:
 #   - binaries for Linux (x86_64, arm64; static, run on any distribution), macOS (Apple silicon,
 #     Intel) and Windows, with SHA256SUMS, on the GitHub release page;
 #   - a multi-arch Docker image (linux/amd64, linux/arm64) at ghcr.io/ambitdb/ambitdb,
@@ -8,6 +9,15 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: The release tag, such as v0.2.0
+        required: true
+        type: string
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 permissions:
   contents: read
@@ -27,6 +37,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
       # rust-toolchain.toml pins the compiler; add the target to that same toolchain.
       - run: rustup toolchain install && rustup target add ${{ matrix.target }}
       - name: Install musl
@@ -36,7 +48,7 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name="ambitdb-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="ambitdb-${TAG}-${{ matrix.target }}"
           mkdir "$name"
           cp README.md LICENSE "$name/"
           if [[ "${{ matrix.target }}" == *windows* ]]; then
@@ -72,10 +84,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          pre=""
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then pre="--prerelease"; fi
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-            --title "AmbitDB $GITHUB_REF_NAME" --generate-notes $pre
+          # release-please has already created the release (with the changelog); a hand-pushed tag has not.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            pre=""
+            if [[ "$TAG" == *-* ]]; then pre="--prerelease"; fi
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+              --title "AmbitDB $TAG" --generate-notes $pre
+          fi
 
   # Each architecture is built on its own native runner (no emulation, so no slow arm64 builds),
   # pushed by digest, then joined into one multi-arch image below.
@@ -93,6 +110,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
@@ -142,9 +161,9 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+            type=semver,pattern={{version}},value=${{ env.TAG }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.TAG }}
+            type=raw,value=latest,enable=${{ !contains(env.TAG, '-') }}
       - name: Join the architectures into one image
         working-directory: digests
         run: |
