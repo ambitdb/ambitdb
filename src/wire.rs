@@ -261,14 +261,25 @@ pub fn bind(text: &str, params: &[String]) -> Result<String, String> {
             break;
         }
         if c == '$' && at_word_start {
-            let digits: String = std::iter::from_fn(|| chars.next_if(|(_, d)| d.is_ascii_digit()).map(|(_, d)| d)).collect();
-            let ends_word = chars.peek().is_none_or(|&(_, n)| n.is_whitespace() || n == ';');
+            let digits: String =
+                std::iter::from_fn(|| chars.next_if(|(_, d)| d.is_ascii_digit()).map(|(_, d)| d))
+                    .collect();
+            let ends_word = chars
+                .peek()
+                .is_none_or(|&(_, n)| n.is_whitespace() || n == ';');
             if !digits.is_empty() && ends_word {
-                let n: usize = digits.parse().map_err(|_| format!("${digits} is not a parameter number"))?;
+                let n: usize = digits
+                    .parse()
+                    .map_err(|_| format!("${digits} is not a parameter number"))?;
                 let p = n
                     .checked_sub(1)
                     .and_then(|k| params.get(k))
-                    .ok_or_else(|| format!("the query uses ${n}, but {} parameters were sent", params.len()))?;
+                    .ok_or_else(|| {
+                        format!(
+                            "the query uses ${n}, but {} parameters were sent",
+                            params.len()
+                        )
+                    })?;
                 used[n - 1] = true;
                 out.push('"');
                 out.push_str(&p.replace('"', "\"\""));
@@ -288,7 +299,10 @@ pub fn bind(text: &str, params: &[String]) -> Result<String, String> {
         return Err("a quote is not closed".into());
     }
     if let Some(k) = used.iter().position(|u| !u) {
-        return Err(format!("parameter ${} was sent but the query does not use it", k + 1));
+        return Err(format!(
+            "parameter ${} was sent but the query does not use it",
+            k + 1
+        ));
     }
     Ok(out)
 }
@@ -303,15 +317,27 @@ mod tests {
 
     #[test]
     fn parameters_are_always_quoted() {
-        assert_eq!(bind("reach from $1 at $2", &p(&["alice", "2026-06-01"])).unwrap(), r#"reach from "alice" at "2026-06-01""#);
-        assert_eq!(bind("reach from $1", &p(&["O\"Brien laptop"])).unwrap(), r#"reach from "O""Brien laptop""#);
+        assert_eq!(
+            bind("reach from $1 at $2", &p(&["alice", "2026-06-01"])).unwrap(),
+            r#"reach from "alice" at "2026-06-01""#
+        );
+        assert_eq!(
+            bind("reach from $1", &p(&["O\"Brien laptop"])).unwrap(),
+            r#"reach from "O""Brien laptop""#
+        );
         // A parameter that looks like query words stays one quoted name.
-        assert_eq!(bind("reach from $1", &p(&["x at 2026-01-01 why"])).unwrap(), r#"reach from "x at 2026-01-01 why""#);
+        assert_eq!(
+            bind("reach from $1", &p(&["x at 2026-01-01 why"])).unwrap(),
+            r#"reach from "x at 2026-01-01 why""#
+        );
     }
 
     #[test]
     fn dollars_inside_quotes_or_words_are_left_alone() {
-        assert_eq!(bind(r#"reach from "$1""#, &[]).unwrap(), r#"reach from "$1""#);
+        assert_eq!(
+            bind(r#"reach from "$1""#, &[]).unwrap(),
+            r#"reach from "$1""#
+        );
         assert_eq!(bind("reach from a$1", &[]).unwrap(), "reach from a$1");
         assert_eq!(bind("reach from $1x", &[]).unwrap(), "reach from $1x");
         assert_eq!(bind("stats -- $1", &[]).unwrap(), "stats -- $1");
@@ -326,7 +352,12 @@ mod tests {
 
     #[test]
     fn values_round_trip() {
-        let vals = [Value::Null, Value::Text("é x".into()), Value::Int(-5), Value::Date(20605)];
+        let vals = [
+            Value::Null,
+            Value::Text("é x".into()),
+            Value::Int(-5),
+            Value::Date(20605),
+        ];
         let mut b = Body::default();
         for v in &vals {
             b.value(v);
@@ -344,7 +375,13 @@ mod tests {
         assert_eq!(buf[..5], [b'P', 0, 0, 0, 8]);
         let (ty, body) = read_message(&mut buf.as_slice(), 64).unwrap();
         assert_eq!((ty, Fields::new(&body).u64().unwrap()), (PING, 7));
-        assert!(matches!(read_message(&mut buf.as_slice(), 4), Err(ReadError::TooLarge(8))));
-        assert!(matches!(read_message(&mut [].as_slice(), 64), Err(ReadError::Closed)));
+        assert!(matches!(
+            read_message(&mut buf.as_slice(), 4),
+            Err(ReadError::TooLarge(8))
+        ));
+        assert!(matches!(
+            read_message(&mut [].as_slice(), 64),
+            Err(ReadError::Closed)
+        ));
     }
 }

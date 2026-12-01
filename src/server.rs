@@ -49,9 +49,13 @@ pub fn run(db: &Path, rules: Option<&Path>, listen: &str) -> Result<(), String> 
     let shared = Arc::new(Shared {
         db: db.to_path_buf(),
         rules: rules.map(Path::to_path_buf),
-        current: RwLock::new(Open { graph, generation: 0 }),
+        current: RwLock::new(Open {
+            graph,
+            generation: 0,
+        }),
     });
-    let listener = TcpListener::bind(listen).map_err(|e| format!("cannot listen on {listen}: {e}"))?;
+    let listener =
+        TcpListener::bind(listen).map_err(|e| format!("cannot listen on {listen}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     {
         let g = &shared.current.read().unwrap().graph;
@@ -66,7 +70,10 @@ pub fn run(db: &Path, rules: Option<&Path>, listen: &str) -> Result<(), String> 
         let Ok(stream) = stream else { continue };
         let shared = shared.clone();
         std::thread::spawn(move || {
-            let peer = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+            let peer = stream
+                .peer_addr()
+                .map(|a| a.to_string())
+                .unwrap_or_default();
             if let Err(e) = Connection::start(stream, shared).and_then(Connection::serve) {
                 log!("connection {peer}: {e}");
             }
@@ -118,7 +125,9 @@ impl Connection {
             return Err("Hello is malformed".into());
         };
         if auth != "none" {
-            let msg = format!("authentication '{auth}' is not supported; this server accepts only 'none'");
+            let msg = format!(
+                "authentication '{auth}' is not supported; this server accepts only 'none'"
+            );
             send_error(&mut out, 0, code::AUTH, &msg)?;
             return Err(msg);
         }
@@ -127,12 +136,15 @@ impl Connection {
         let session = Session::with_graph(now.graph.clone(), shared.rules.as_deref())?;
         let rules = shared.rules.as_ref().map(|p| p.display().to_string());
         let mut w = Body::default();
-        w.u16(minor.min(wire::MINOR))
+        // Negotiates down to the version both sides speak; a no-op only while MINOR is 0.
+        #[allow(clippy::unnecessary_min_or_max)]
+        let minor = minor.min(wire::MINOR);
+        w.u16(minor)
             .str(concat!("ambitdb ", env!("CARGO_PKG_VERSION")))
             .u64(now.graph.node_count() as u64)
             .u64(now.graph.edge_count() as u64)
             .opt_str(rules.as_deref())
-            .opt_str(now.graph.log_warning().as_deref());
+            .opt_str(now.graph.log_warning());
         send(&mut out, wire::WELCOME, &w.0)?;
         out.flush().map_err(io)?;
         Ok(Connection {
@@ -180,17 +192,31 @@ impl Connection {
         let (id, text, params) = match parsed {
             Ok(q) => q,
             Err(e) => {
-                send_error(&mut self.out, 0, code::PROTOCOL, &format!("Query is malformed: {e}"))?;
+                send_error(
+                    &mut self.out,
+                    0,
+                    code::PROTOCOL,
+                    &format!("Query is malformed: {e}"),
+                )?;
                 return Err(e);
             }
         };
         if text.len() > wire::MAX_QUERY_TEXT {
-            let msg = format!("query text is {} bytes; the limit is {}", text.len(), wire::MAX_QUERY_TEXT);
+            let msg = format!(
+                "query text is {} bytes; the limit is {}",
+                text.len(),
+                wire::MAX_QUERY_TEXT
+            );
             send_error(&mut self.out, id, code::TOO_LARGE, &msg)?;
             return Err(msg);
         }
         if text.contains('\n') || text.contains('\r') {
-            return send_error(&mut self.out, id, code::SYNTAX, "a query is one line; it cannot hold a line break");
+            return send_error(
+                &mut self.out,
+                id,
+                code::SYNTAX,
+                "a query is one line; it cannot hold a line break",
+            );
         }
 
         if text.trim().eq_ignore_ascii_case("reload") {
@@ -241,12 +267,28 @@ impl Connection {
     fn reload(&mut self, id: u32, started: Instant) -> Result<(), String> {
         let graph = match open(&self.shared.db) {
             Ok(g) => Arc::new(g),
-            Err(e) => return send_error(&mut self.out, id, code::INTERNAL, &format!("reload failed, still serving the old data: {e}")),
+            Err(e) => {
+                return send_error(
+                    &mut self.out,
+                    id,
+                    code::INTERNAL,
+                    &format!("reload failed, still serving the old data: {e}"),
+                )
+            }
         };
         if let Err(e) = Session::with_graph(graph.clone(), self.shared.rules.as_deref()) {
-            return send_error(&mut self.out, id, code::INVALID, &format!("reload failed, still serving the old data: {e}"));
+            return send_error(
+                &mut self.out,
+                id,
+                code::INVALID,
+                &format!("reload failed, still serving the old data: {e}"),
+            );
         }
-        let note = format!("reloaded: {} things, {} connections", graph.node_count(), graph.edge_count());
+        let note = format!(
+            "reloaded: {} things, {} connections",
+            graph.node_count(),
+            graph.edge_count()
+        );
         {
             let mut cur = self.shared.current.write().unwrap();
             cur.generation += 1;
@@ -255,7 +297,10 @@ impl Connection {
         log!("{note}");
         self.catch_up_quietly()?;
         let mut d = Body::default();
-        d.u32(id).u64(0).opt_str(Some(&note)).f64(started.elapsed().as_secs_f64() * 1e3);
+        d.u32(id)
+            .u64(0)
+            .opt_str(Some(&note))
+            .f64(started.elapsed().as_secs_f64() * 1e3);
         send(&mut self.out, wire::DONE, &d.0)
     }
 
@@ -263,7 +308,11 @@ impl Connection {
     fn catch_up(&mut self) -> Result<(), String> {
         if self.catch_up_quietly()? {
             let g = &self.session.graph;
-            let msg = format!("the database was reloaded: {} things, {} connections", g.node_count(), g.edge_count());
+            let msg = format!(
+                "the database was reloaded: {} things, {} connections",
+                g.node_count(),
+                g.edge_count()
+            );
             send(&mut self.out, wire::NOTICE, &Body::default().str(&msg).0)?;
         }
         Ok(())
@@ -333,20 +382,27 @@ impl Sink for WireSink<'_> {
         }
         self.rows_in_batch += 1;
         if self.batch.0.len() >= wire::ROWS_BATCH_BYTES {
-            self.flush_rows().inspect_err(|e| self.failed = Some(e.clone()))?;
+            self.flush_rows()
+                .inspect_err(|e| self.failed = Some(e.clone()))?;
         }
         Ok(())
     }
 }
 
 /// Reads the next message. `None` when the client closed the connection between messages.
-fn read(r: &mut impl Read, out: &mut BufWriter<TcpStream>) -> Result<Option<(u8, Vec<u8>)>, String> {
+fn read(
+    r: &mut impl Read,
+    out: &mut BufWriter<TcpStream>,
+) -> Result<Option<(u8, Vec<u8>)>, String> {
     match wire::read_message(r, wire::MAX_CLIENT_MESSAGE) {
         Ok(m) => Ok(Some(m)),
         Err(ReadError::Closed) => Ok(None),
         Err(ReadError::Io(e)) => Err(e.to_string()),
         Err(ReadError::TooLarge(n)) => {
-            let msg = format!("a message of {n} bytes is over the limit of {}", wire::MAX_CLIENT_MESSAGE);
+            let msg = format!(
+                "a message of {n} bytes is over the limit of {}",
+                wire::MAX_CLIENT_MESSAGE
+            );
             send_error(out, 0, code::TOO_LARGE, &msg)?;
             Err(msg)
         }
@@ -357,7 +413,12 @@ fn send(out: &mut BufWriter<TcpStream>, ty: u8, body: &[u8]) -> Result<(), Strin
     wire::write_message(out, ty, body).map_err(|e| e.to_string())
 }
 
-fn send_error(out: &mut BufWriter<TcpStream>, id: u32, code: &str, message: &str) -> Result<(), String> {
+fn send_error(
+    out: &mut BufWriter<TcpStream>,
+    id: u32,
+    code: &str,
+    message: &str,
+) -> Result<(), String> {
     let mut b = Body::default();
     b.u32(id).str(code).str(message);
     send(out, wire::ERROR, &b.0)?;
@@ -368,7 +429,11 @@ fn send_error(out: &mut BufWriter<TcpStream>, id: u32, code: &str, message: &str
 /// mean "this does not exist" are recognised by their wording.
 fn error_code(message: &str) -> &'static str {
     let m = message.to_ascii_lowercase();
-    if m.starts_with("no thing") || m.starts_with("no rule") || m.contains("cannot read") || m.contains("not found") {
+    if m.starts_with("no thing")
+        || m.starts_with("no rule")
+        || m.contains("cannot read")
+        || m.contains("not found")
+    {
         code::NOT_FOUND
     } else {
         code::INVALID
