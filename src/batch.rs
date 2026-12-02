@@ -78,6 +78,11 @@ impl Ends {
         &mut self.walker
     }
 
+    /// Makes later `compute` calls act as if thing `n` were removed (see `Walker::block`).
+    pub fn block(&mut self, n: Option<NodeId>) {
+        self.walker.block(n);
+    }
+
     /// The fewest connections to `end` found by the last `compute`.
     pub fn hops(&self, end: NodeId) -> u32 {
         self.hops.get(&end).copied().unwrap_or(0)

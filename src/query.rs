@@ -11,6 +11,7 @@
 //! top identities [by reach|depth] [type T] [at DAY] [rule R] [limit N]
 //! top targets [type T] [at DAY] [rule R] [limit N]
 //! exposure of X [by type|ATTR] [at DAY] [rule R]
+//! chokepoints [TYPE] [to SELECTOR] [at DAY] [rule R] [limit N]
 //! find from SELECTOR to SELECTOR [at DAY] [rule R] [limit N] [why] [count]
 //!     SELECTOR: a name or id, or [type T] [where COND [and COND ...]],
 //!     COND: attr=value, attr!=value or attr~value (contains, any case); attr can be name or id
@@ -189,6 +190,14 @@ pub enum Query {
         rule: Option<String>,
         limit: Option<usize>,
     },
+    /// The things in the middle of paths whose removal cuts the most access.
+    Chokepoints {
+        node_type: Option<String>,
+        to: Selector,
+        at: Option<i32>,
+        rule: Option<String>,
+        limit: Option<usize>,
+    },
     /// Every (start, end) pair where the start matches one selector and the end the other.
     Find {
         from: Selector,
@@ -299,6 +308,10 @@ pub fn parse(line: &str) -> Result<Option<Query>, String> {
 
     if command == "find" {
         return parse_find(rest).map(Some);
+    }
+
+    if command == "chokepoints" {
+        return parse_chokepoints(rest).map(Some);
     }
 
     if command == "top" {
@@ -615,6 +628,56 @@ fn parse_find(tokens: &[Token]) -> Result<Query, String> {
     })
 }
 
+/// `chokepoints [TYPE] [to SELECTOR] [at DAY] [rule R] [limit N]`.
+fn parse_chokepoints(tokens: &[Token]) -> Result<Query, String> {
+    const CLAUSES: [&str; 3] = ["at", "rule", "limit"];
+    let is_clause = |t: &Token| {
+        t.keyword()
+            .is_some_and(|k| CLAUSES.contains(&k.as_str()) || k == "to")
+    };
+    let mut rest = tokens;
+    let mut node_type = None;
+    if let Some(first) = rest.first() {
+        if !is_clause(first) {
+            node_type = Some(first.text().to_string());
+            rest = &rest[1..];
+        }
+    }
+    let mut to = Selector::default();
+    if rest.first().and_then(Token::keyword).as_deref() == Some("to") {
+        let end = rest[1..]
+            .iter()
+            .position(|t| t.keyword().is_some_and(|k| CLAUSES.contains(&k.as_str())))
+            .map_or(rest.len(), |i| 1 + i);
+        if end == 1 {
+            return Err("'to' needs a thing or a selector, for example: to type database".into());
+        }
+        to = parse_selector(&rest[1..end])?;
+        rest = &rest[end..];
+    }
+    let c = clauses("chokepoints", rest, &CLAUSES)?;
+    Ok(Query::Chokepoints {
+        node_type,
+        to,
+        at: c
+            .get("at")
+            .cloned()
+            .flatten()
+            .map(|d| parse_date(&d))
+            .transpose()?,
+        rule: c.get("rule").cloned().flatten(),
+        limit: c
+            .get("limit")
+            .cloned()
+            .flatten()
+            .map(|n| {
+                n.parse::<usize>()
+                    .map_err(|_| format!("limit must be a whole number, not '{n}'"))
+            })
+            .transpose()?,
+    })
+}
+
 /// A name or id; or `[type T] [where COND [and COND ...]]`; or nothing, meaning anything.
 fn parse_selector(tokens: &[Token]) -> Result<Selector, String> {
     let mut sel = Selector::default();
@@ -709,6 +772,10 @@ fn clauses(
 }
 
 pub const HELP: &[(&str, &str)] = &[
+    (
+        "chokepoints [TYPE] [to SELECTOR] [limit N]",
+        "The groups, roles and other things in the middle whose removal cuts the most access.",
+    ),
     (
         "exposure of X [by type|ATTR] [at DAY]",
         "How many identities can reach X, as a count and a share, grouped by type or an attribute.",
@@ -942,6 +1009,173 @@ impl Session {
                     g.name(dst),
                     on(at)
                 )))
+            }
+            Query::Chokepoints {
+                node_type,
+                to,
+                at,
+                rule,
+                limit,
+            } => {
+                use crate::hash::{FxHashMap, FxHashSet};
+                let rules = self.pick(&rule)?;
+                let limit = limit.unwrap_or(20).max(1);
+                let to_one = to.thing.as_deref().map(|t| g.find(t)).transpose()?;
+                for t in [&node_type, &to.node_type].into_iter().flatten() {
+                    if g.types.get(t).is_none() {
+                        return Err(format!(
+                            "type '{t}' not found; the types are: {}",
+                            g.types.names().join(", ")
+                        ));
+                    }
+                }
+                let starts = starting_points(g, &rules);
+                let threads = default_threads();
+                let wanted = |e: NodeId| to.matches(g, e, to_one);
+
+                // 1. One shortest path per (identity, target). Every thing in the middle of it
+                //    carries that access; keep how much, and for which identities.
+                let mut through: FxHashMap<NodeId, (i64, Vec<NodeId>)> = Default::default();
+                par_chunks(
+                    &starts,
+                    threads,
+                    |ends, chunk| {
+                        let mut part: FxHashMap<NodeId, (i64, Vec<NodeId>)> = Default::default();
+                        let w = ends.walker();
+                        for &s in chunk {
+                            let mut best: FxHashMap<NodeId, Vec<crate::walk::Hop>> =
+                                Default::default();
+                            for r in &rules {
+                                for f in w.run(g, r, s, at, true) {
+                                    if !wanted(f.node) {
+                                        continue;
+                                    }
+                                    let p = f.path.expect("asked for paths");
+                                    let e = best.entry(f.node).or_insert_with(|| p.clone());
+                                    if p.len() < e.len() {
+                                        *e = p;
+                                    }
+                                }
+                            }
+                            let mut mine: FxHashSet<NodeId> = Default::default();
+                            for (&t, p) in &best {
+                                let middle: FxHashSet<NodeId> = p
+                                    .iter()
+                                    .map(|h| h.arrives_at(g))
+                                    .filter(|&m| m != s && m != t)
+                                    .collect();
+                                for m in middle {
+                                    part.entry(m).or_default().0 += 1;
+                                    mine.insert(m);
+                                }
+                            }
+                            for m in mine {
+                                part.entry(m).or_default().1.push(s);
+                            }
+                        }
+                        part
+                    },
+                    |part| {
+                        for (m, (n, ss)) in part {
+                            let e = through.entry(m).or_default();
+                            e.0 += n;
+                            e.1.extend(ss);
+                        }
+                    },
+                );
+                let mut candidates: Vec<(NodeId, i64, Vec<NodeId>)> = through
+                    .into_iter()
+                    .filter(|(m, _)| node_type.as_deref().is_none_or(|t| g.type_name(*m) == t))
+                    .map(|(m, (n, ss))| (m, n, ss))
+                    .collect();
+                candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| g.key(a.0).cmp(g.key(b.0))));
+                let middle_count = candidates.len();
+
+                // 2. For the busiest, the access really lost if each were removed: walk again
+                //    from the identities it carries, without it. Only access whose path went
+                //    through it can be lost, so the count in step 1 is an upper bound, and the
+                //    search stops once no remaining candidate can enter the top `limit`.
+                let budget = (limit * 10).max(200);
+                let mut ranked: Vec<(NodeId, i64, i64)> = Vec::new();
+                let mut checked = 0;
+                let mut complete = true;
+                for (v, upper, ss) in &candidates {
+                    if ranked.len() >= limit && *upper < ranked[limit - 1].1 {
+                        break;
+                    }
+                    if checked == budget {
+                        complete = false;
+                        break;
+                    }
+                    checked += 1;
+                    let (mut cut, mut who) = (0i64, 0i64);
+                    par_chunks(
+                        ss,
+                        threads,
+                        |ends, chunk| {
+                            let (mut cut, mut who) = (0i64, 0i64);
+                            for &s in chunk {
+                                ends.block(None);
+                                let before = ends
+                                    .compute(g, &rules, s, at)
+                                    .filter(|&(e, _)| e != *v && wanted(e))
+                                    .count();
+                                ends.block(Some(*v));
+                                let after = ends
+                                    .compute(g, &rules, s, at)
+                                    .filter(|&(e, _)| wanted(e))
+                                    .count();
+                                ends.block(None);
+                                if before > after {
+                                    cut += (before - after) as i64;
+                                    who += 1;
+                                }
+                            }
+                            (cut, who)
+                        },
+                        |(c, w)| {
+                            cut += c;
+                            who += w;
+                        },
+                    );
+                    if cut > 0 {
+                        ranked.push((*v, cut, who));
+                        ranked.sort_by(|a, b| {
+                            (b.1, b.2)
+                                .cmp(&(a.1, a.2))
+                                .then_with(|| g.key(a.0).cmp(g.key(b.0)))
+                        });
+                    }
+                }
+                ranked.truncate(limit);
+                sink.columns(&[
+                    col("id", Text),
+                    col("name", Text),
+                    col("type", Text),
+                    col("access lost", Int),
+                    col("identities", Int),
+                ])?;
+                for &(n, cut, who) in &ranked {
+                    sink.row(vec![
+                        Value::text(g.key(n)),
+                        Value::text(g.name(n)),
+                        Value::text(g.type_name(n)),
+                        Value::Int(cut),
+                        Value::Int(who),
+                    ])?;
+                }
+                let mut note = format!(
+                    "{middle_count} {} in the middle of access to {}; ranked by the access lost if each one is removed{}",
+                    if middle_count == 1 { "thing sits" } else { "things sit" },
+                    to.describe(),
+                    on(at)
+                );
+                if !complete {
+                    note.push_str(&format!(
+                        " (checked the {checked} busiest; a thing further down could rank higher)"
+                    ));
+                }
+                Ok(Some(note))
             }
             Query::Find {
                 from,

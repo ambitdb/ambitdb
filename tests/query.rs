@@ -596,3 +596,96 @@ fn exposure_agrees_with_forward_walks() {
         }
     }
 }
+
+/// (id, access lost, identities) rows of a chokepoints answer.
+fn choke_rows(c: &Collect) -> Vec<(String, i64, i64)> {
+    c.rows
+        .iter()
+        .map(|r| match (&r[3], &r[4]) {
+            (Value::Int(n), Value::Int(w)) => (r[0].display(), *n, *w),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn chokepoints_rank_what_removing_a_thing_would_cut() {
+    let mut s = session();
+    let c = ask(&mut s, "chokepoints");
+    let names: Vec<&str> = c.cols.iter().map(|c| c.name).collect();
+    assert_eq!(names, ["id", "name", "type", "access lost", "identities"]);
+    assert_eq!(
+        choke_rows(&c),
+        [
+            ("deploy".into(), 3, 1),
+            ("eng".into(), 2, 2),
+            ("vault".into(), 2, 2)
+        ]
+    );
+    // Only access to the database; only groups; an earlier day with the temporary admin grant.
+    assert_eq!(
+        choke_rows(&ask(&mut s, "chokepoints to db")),
+        [("vault".into(), 2, 2), ("deploy".into(), 1, 1)]
+    );
+    assert_eq!(
+        choke_rows(&ask(&mut s, "chokepoints group")),
+        [("eng".into(), 2, 2)]
+    );
+    assert_eq!(
+        choke_rows(&ask(&mut s, "chokepoints at 2026-11-17 limit 1")),
+        [("admin".into(), 4, 2)]
+    );
+    assert!(parse("chokepoints to").unwrap_err().contains("'to' needs"));
+    assert!(parse("chokepoints group extra").is_err());
+}
+
+#[test]
+fn chokepoints_agree_with_removing_every_thing() {
+    let dir = std::env::temp_dir().join(format!("ambitdb-choke-{}", std::process::id()));
+    ambitdb::generate::generate(&dir, 60, 3).unwrap();
+    let rules_path = dir.join("rules.toml");
+    let mut s = Session::open(&dir, Some(&rules_path)).unwrap();
+    let g = load_dir(&dir).unwrap();
+    let rules = ambitdb::rules::load_rules(&rules_path, &g).unwrap();
+    let starts = ambitdb::batch::starting_points(&g, &rules);
+    let mut ends = ambitdb::batch::Ends::default();
+    let reach = |ends: &mut ambitdb::batch::Ends, src: u32| -> std::collections::HashSet<u32> {
+        ends.compute(&g, &rules, src, None)
+            .map(|(e, _)| e)
+            .collect()
+    };
+    let before: Vec<_> = starts.iter().map(|&src| reach(&mut ends, src)).collect();
+
+    // Remove each thing in turn and count, for every identity, what it no longer reaches.
+    let mut expect: Vec<(String, i64, i64)> = Vec::new();
+    for v in 0..g.node_count() as u32 {
+        ends.block(Some(v));
+        let (mut cut, mut who) = (0i64, 0i64);
+        for (i, &src) in starts.iter().enumerate() {
+            if src == v {
+                continue;
+            }
+            let after = reach(&mut ends, src);
+            let lost = before[i]
+                .iter()
+                .filter(|&&e| e != v && !after.contains(&e))
+                .count();
+            if lost > 0 {
+                cut += lost as i64;
+                who += 1;
+            }
+        }
+        if cut > 0 {
+            expect.push((g.key(v).to_string(), cut, who));
+        }
+    }
+    ends.block(None);
+    expect.sort_by(|a, b| (b.1, b.2).cmp(&(a.1, a.2)).then(a.0.cmp(&b.0)));
+
+    let got = choke_rows(&ask(&mut s, "chokepoints limit 15"));
+    assert_eq!(got, expect[..15.min(expect.len())]);
+    assert!(
+        got.len() >= 10,
+        "a generated company has chokepoints: {got:?}"
+    );
+}

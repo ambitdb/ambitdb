@@ -67,11 +67,19 @@ pub struct Walker {
     /// (thing, rule position, connections followed so far)
     queue: VecDeque<(NodeId, u16, u32)>,
     stack: Vec<(NodeId, u16, Option<Parent>, u32)>,
+    /// A thing forward walks never enter, as if it were removed (see `block`).
+    blocked: Option<NodeId>,
 }
 
 impl Walker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Makes later forward walks (`run`) act as if thing `n` were removed: they never enter it,
+    /// so they neither reach it nor pass through it. `None` lifts the block.
+    pub fn block(&mut self, n: Option<NodeId>) {
+        self.blocked = n;
     }
 
     /// Everything `src` reaches under `rule` on day `at`, in the order found (nearest first).
@@ -110,7 +118,7 @@ impl Walker {
                         dir: step.dir,
                     };
                     let m = hop.arrives_at(g);
-                    if !step.to.ok(g, m) {
+                    if !step.to.ok(g, m) || self.blocked == Some(m) {
                         continue;
                     }
                     self.visit(
