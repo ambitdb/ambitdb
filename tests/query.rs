@@ -208,3 +208,69 @@ fn serve_frames_every_answer() {
     assert!(out[9][5].is_null());
     assert_eq!(out.len(), 12);
 }
+
+#[test]
+fn list_shows_one_type_or_kind() {
+    let mut s = session();
+    let c = ask(&mut s, "list things person");
+    assert_eq!(column(&c, "id"), ["con", "dev"]);
+    assert_eq!(column(&c, "attributes"), ["", "exposure=public"]);
+
+    let c = ask(&mut s, "list connections \"member of\"");
+    assert_eq!(column(&c, "from"), ["con", "dev"]);
+    // On Nov 20 the contractor had not joined yet.
+    let c = ask(&mut s, "list connections \"member of\" at 2026-11-20");
+    assert_eq!(column(&c, "from"), ["dev"]);
+    // Ended connections keep their end day.
+    let c = ask(&mut s, "list connections \"temporary admin\"");
+    assert_eq!(c.rows[0][4], Value::Date(parse_date("2026-11-24").unwrap()));
+
+    let mut c = Collect::default();
+    let o = s
+        .execute("list things role limit 1", &mut c)
+        .unwrap()
+        .unwrap();
+    assert_eq!(c.rows.len(), 1);
+    assert_eq!(o.note.as_deref(), Some("2 things of role, showing 1"));
+
+    let mut c = Collect::default();
+    let err = s.execute("list things nobody", &mut c).unwrap_err();
+    assert!(err.contains("not found") && err.contains("person"), "{err}");
+    for bad in [
+        "list",
+        "list things",
+        "list rows key",
+        "list things key at 2026-01-01",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn list_shows_the_things_of_a_type_and_the_connections_of_a_kind() {
+    let mut s = session();
+    let c = ask(&mut s, "list things person");
+    assert_eq!(column(&c, "id"), ["con", "dev"]);
+    assert_eq!(column(&c, "attributes"), ["", "exposure=public"]);
+
+    let c = ask(&mut s, r#"list connections "member of""#);
+    assert_eq!(column(&c, "from"), ["con", "dev"]);
+    // On Nov 20 the contractor had not joined yet.
+    let c = ask(&mut s, r#"list connections "member of" at 2026-11-20"#);
+    assert_eq!(column(&c, "from"), ["dev"]);
+    let c = ask(&mut s, "list connections \"temporary admin\"");
+    assert_eq!(c.rows[0][4], Value::Date(parse_date("2026-11-24").unwrap()));
+
+    assert_eq!(ask(&mut s, "list things person limit 1").rows.len(), 1);
+    let mut c = Collect::default();
+    let err = s.execute("list things nobody", &mut c).unwrap_err();
+    assert!(err.contains("not found") && err.contains("person"), "{err}");
+    for bad in [
+        "list",
+        "list things",
+        "list stuff key",
+        "list things key at 2026-01-01",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+}

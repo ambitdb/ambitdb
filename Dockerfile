@@ -3,10 +3,11 @@
 # AmbitDB in a container.
 #
 #   docker run --rm -v "$PWD/data:/data" -p 127.0.0.1:7744:7744 ghcr.io/ambitdb/ambitdb \
-#     serve /data/company.ambit --rules /data/rules.toml --listen 0.0.0.0:7744
+#     serve /data/company.ambit --rules /data/rules.toml --listen 0.0.0.0:7744 --insecure
 #
-# The server has no passwords yet, so publish the port on 127.0.0.1 only (as above) unless the
-# network around it is private. See docs/DEPLOY.md.
+# Inside a container the server listens on 0.0.0.0, which it allows only with users and TLS
+# (--users, --tls-cert, --tls-key) or with --insecure. --insecure is safe above because -p
+# publishes the port on 127.0.0.1 only. See docs/DEPLOY.md and docs/SERVER.md.
 
 # The same compiler as rust-toolchain.toml.
 FROM rust:1.97-slim-trixie AS build

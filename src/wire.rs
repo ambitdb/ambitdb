@@ -10,7 +10,8 @@ use crate::query::{ColType, Column, Value};
 /// The 4 bytes a client sends first, before the protocol version.
 pub const MAGIC: &[u8; 4] = b"AMBT";
 pub const MAJOR: u16 = 1;
-pub const MINOR: u16 = 0;
+/// 1.1 added TLS, tokens and named databases (fields at the end of Hello and Welcome).
+pub const MINOR: u16 = 1;
 pub const DEFAULT_PORT: u16 = 7744;
 
 /// Largest message a client may send (section 10).
@@ -173,6 +174,10 @@ pub struct Fields<'a> {
 impl<'a> Fields<'a> {
     pub fn new(buf: &'a [u8]) -> Self {
         Fields { buf }
+    }
+    /// Whether every byte has been read: how a reader tells an older, shorter message.
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
     }
     fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         if self.buf.len() < n {

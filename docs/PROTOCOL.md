@@ -1,7 +1,10 @@
-# AmbitDB wire protocol, version 1
+# AmbitDB wire protocol, version 1.1
 
-Status: **version 1, implemented** by `ambitdb serve DB --listen` (`src/server.rs`, with the bytes
-in `src/wire.rs`). Tests: `tests/server.rs`.
+Status: **version 1.1, implemented** by `ambitdb serve DATA --listen` (`src/server.rs`, with the
+bytes in `src/wire.rs`). Tests: `tests/server.rs` and `tests/server_security.rs`.
+
+Version 1.1 added TLS, logging in with a token, and named databases. It only adds fields at the
+end of messages, so 1.0 clients and servers keep working with 1.1 ones (section 9).
 
 ## In simple words
 
@@ -13,6 +16,10 @@ column names and types, then the rows, then a short "done" message.
 Everything travels as small binary messages. Each message starts with one byte that says what it
 is and four bytes that say how long it is, so a program always knows where a message ends, and
 can skip messages it does not understand.
+
+A server can hold several databases; a program names the one it wants when it says hello. A
+server can also ask for a token (a long secret, like a password) and require TLS, so nothing
+travels in clear text.
 
 This document is everything needed to write a driver in any language.
 
@@ -35,10 +42,22 @@ This document is everything needed to write a driver in any language.
 ## 1. Connection
 
 - Transport: TCP. Default port **7744**.
-- By default the server listens on `127.0.0.1` only. Listening on other addresses must be asked
-  for explicitly (`--listen 0.0.0.0:7744`), because version 1 has no passwords and no encryption.
-- One connection is one session. Session settings, such as the rule file chosen with `use rules`,
-  belong to that connection only.
+- By default the server listens on `127.0.0.1` only. To listen on another address
+  (`--listen 0.0.0.0:7744`), the server must have both TLS and users (below), or be started with
+  `--insecure`. The data is a map of who can reach what; it must not be open to a whole network.
+- **TLS.** A server started with a certificate (`--tls-cert`, `--tls-key`) requires TLS on every
+  connection. The client starts the TLS handshake right after connecting, before the opening bytes
+  of section 4.1; everything after it, in both directions, travels inside TLS. The server tells
+  the two kinds of client apart by the first byte: a TLS handshake starts with `0x16`, an AmbitDB
+  opening with `A` (`0x41`). A plain client that reaches a TLS server gets an `Error` with code
+  `auth` saying TLS is required. A TLS client that reaches a server without a certificate is
+  disconnected during the handshake.
+- **Users.** A server started with a users file (`--users`) requires a token in `Hello`
+  (section 4.2). Each user may open some or all of the databases.
+- **Databases.** A server serves one database, or a folder of them, each with a name. A client
+  names one in `Hello`; with an empty name it gets the only one, if there is only one.
+- One connection is one session, with one database. Session settings belong to that connection
+  only. To use another database, open another connection.
 - Many connections can be open at once. The data is read-only for the server, so connections never
   wait on each other.
 - Either side may close the connection at any time. A client that wants to close cleanly sends
@@ -102,7 +121,9 @@ Right after connecting, the client sends 8 bytes, outside the normal framing:
 |---|---|---|
 | magic | 4 bytes | ASCII `AMBT` (`41 4D 42 54`) |
 | major | `u16` | Protocol major version the client speaks: `1` |
-| minor | `u16` | Highest minor version the client knows: `0` |
+| minor | `u16` | Highest minor version the client knows: `1` |
+
+With TLS, these bytes are the first ones sent inside TLS, after the handshake.
 
 If the magic is wrong, the server closes the connection without answering. This stops a stray
 HTTP or PostgreSQL client from being misread.
@@ -115,8 +136,17 @@ If the server does not support that major version, it sends an `Error` with code
 | Field | Type | Meaning |
 |---|---|---|
 | `client` | `str` | Driver name and version, for logs: `"ambitdb-python 0.1.0"`. |
-| `auth` | `str` | Authentication method. Version 1 knows only `"none"`. |
-| `auth_data` | `str` | Empty for `"none"`. Reserved for later methods. |
+| `auth` | `str` | Authentication method: `"none"` or `"token"` (below). |
+| `auth_data` | `str` | The token for `"token"`; empty for `"none"`. |
+| `database` | `str` | *(1.1)* The database to open, or empty for the only one. A 1.0 client leaves it out. |
+
+| `auth` | When |
+|---|---|
+| `"none"` | The server has no users file. |
+| `"token"` | The server has a users file. `auth_data` is the user's token, as made by `ambitdb user add`: `ambt_` and 64 hex digits. Drivers take it from their password setting. The token alone says who the user is. |
+
+A server with users refuses `"none"`; a server without users refuses `"token"`. A wrong token is
+answered after a short pause.
 
 ### 4.3 Welcome (server, `W`)
 
@@ -128,9 +158,19 @@ If the server does not support that major version, it sends an `Error` with code
 | `connections` | `u64` | Number of connections (edges) in the open database. |
 | `rules` | `opt str` | The rule file the session starts with, if any. |
 | `warning` | `opt str` | A problem worth showing the user, such as a damaged change log. |
+| `database` | `str` | *(1.1)* The name of the database this session uses. |
+| `user` | `opt str` | *(1.1)* The user the token belongs to; missing when the server has no users. |
 
-If `auth` is not accepted, the server sends `Error` with code `auth` instead of `Welcome`, and
-closes.
+A 1.1 server sends the last two fields to every client; a 1.0 client ignores them (section 9). A
+client reads them when `minor` is 1 or more, and skips anything after the fields of that version.
+
+Instead of `Welcome`, the server sends one `Error` and closes the connection when:
+
+- TLS is required but the client did not use it (code `auth`);
+- `auth` is not accepted, or the token is wrong (code `auth`);
+- the database does not exist, or no name was given and there are several (code `not_found`; the
+  message lists the names);
+- the user may not open that database (code `auth`).
 
 After `Welcome`, the client may send queries.
 
@@ -166,10 +206,13 @@ sending parameter N, or to send a parameter the text does not use.
 - `use rules "FILE"` is refused (error `invalid`). Over the network it would let any client make
   the server read any file. The server's rules are set when it starts (`--rules`); a query can
   still pick one of them with `rule NAME`.
-- `reload` is a server command: it opens the database file again (with its change log) and makes
-  it the data for every connection. It answers with `Done` and a note such as
-  `reloaded: 475000 things, 1093522 connections`. Other connections move to the new data at their
-  next query, and receive a `Notice` just before that query's answer. Queries already running
+- `databases` is a server command: it answers a table of the databases this user may open, with
+  columns `name` (text), `things` (int), `connections` (int) and `current` (text, `"yes"` for
+  this session's database). *(1.1)*
+- `reload` is a server command: it opens this session's database file again (with its change log)
+  and makes it the data for every connection to that database. It answers with `Done` and a note
+  such as `reloaded acme: 475000 things, 1093522 connections`. Other connections to it move to the
+  new data at their next query, and receive a `Notice` just before that query's answer. Queries already running
   finish on the old data. If the file cannot be opened, the server keeps the old data and answers
   with an `Error`. The server never reloads on its own.
 
@@ -256,12 +299,12 @@ columns that hold more than one kind.
 | Code | When | Connection after it |
 |---|---|---|
 | `syntax` | The query text cannot be parsed. | stays open |
-| `not_found` | A named thing, rule or file does not exist. | stays open |
+| `not_found` | A named thing, rule, file or database does not exist. In reply to `Hello`, the connection is closed. | stays open |
 | `invalid` | The query parses but cannot run, such as `--since` after `--until`. | stays open |
 | `too_large` | A message is over the limits in section 10. | closed |
 | `protocol` | A message is malformed, or arrives at the wrong time. | closed |
 | `version` | The client's major version is not supported. | closed |
-| `auth` | The `auth` method is not accepted. | closed |
+| `auth` | TLS is required, the `auth` method or token is not accepted, or the user may not open the database. | closed |
 | `internal` | A bug or an I/O failure in the server. | stays open if possible |
 
 When the server closes the connection after an error, it sends the `Error` first.
@@ -356,11 +399,37 @@ client  58  00 00 00 00                                Terminate
 
 The lengths above are exact. The first implementation will include this exchange as a test.
 
-## 12. Not in version 1
+### 11.1 The same start in version 1.1
+
+A 1.1 client opening the database `acme` with a token (shortened here: real tokens are `ambt_`
+and 64 hex digits). Over TLS, these bytes travel inside the TLS session.
+
+```
+client  41 4D 42 54  00 01  00 01                      opening: "AMBT", major 1, minor 1
+client  48  00 00 00 33                                Hello, body 51 bytes
+            00 00 00 0E  "ambitdb-py 0.1"              client (14 bytes)
+            00 00 00 05  "token"                       auth
+            00 00 00 0C  "ambt_example"                auth_data: the token
+            00 00 00 04  "acme"                        database
+server  57  00 00 00 35                                Welcome, body 53 bytes
+            00 01                                      minor 1
+            00 00 00 0D  "ambitdb 0.2.0"               server
+            00 00 00 00 00 00 00 0B                    things: 11
+            00 00 00 00 00 00 00 0A                    connections: 10
+            00                                         rules: missing
+            00                                         warning: missing
+            00 00 00 04  "acme"                        database
+            01  00 00 00 03  "nir"                     user
+```
+
+## 12. Not in version 1.1
 
 Each of these can be added later without breaking version 1 drivers:
 
-- **Passwords and TLS.** The `auth` field and the `127.0.0.1` default leave room for them.
+- **Roles beyond database lists**, such as a user who may not `reload`.
+- **Client certificates** (mutual TLS), and logging in through an identity provider.
+- **Switching database on an open connection.** Today a connection keeps the database it named
+  in `Hello`.
 - **Cancelling a running query.** Needs a `Cancel` message and per-query work on the server.
 - **Answers out of order** on one connection. The `id` field already allows it.
 - **Changes through the server** (`sync`, `apply`). Today changes go through the CLI and the
@@ -377,3 +446,13 @@ Settled before version 1 was built:
    output, for scripts and tests. The network server is `ambitdb serve DB --listen [ADDRESS]`.
 4. **Parameters are in version 1** (`$1`, `$2`, ...; section 5.1).
 5. **The first Python driver is pure Python.**
+
+Settled for version 1.1:
+
+6. **Tokens, not passwords.** A token is 32 random bytes made by the server's tool, so it cannot
+   be weak or reused from elsewhere, and the server stores only its SHA-256. Drivers send it in
+   their password setting.
+7. **TLS on the same port**, told apart by the first byte, and **required whenever the server has
+   a certificate**. There is no mode where some clients use TLS and others do not.
+8. **A network address needs TLS and users**; `--insecure` is the explicit way out.
+9. **The database is chosen in `Hello`**, like the database name in a PostgreSQL connection.

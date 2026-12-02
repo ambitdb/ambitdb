@@ -165,6 +165,13 @@ pub enum Query {
         limit: Option<usize>,
         rule: Option<String>,
     },
+    /// The things of one type, or the connections of one kind, for browsing.
+    List {
+        connections: bool,
+        label: String,
+        at: Option<i32>,
+        limit: Option<usize>,
+    },
     Stats,
     UseRules(Option<String>),
     Help,
@@ -254,6 +261,45 @@ pub fn parse(line: &str) -> Result<Option<Query>, String> {
             }
             _ => Err("write: use rules \"path/to/rules.toml\"   or   use rules none".into()),
         };
+    }
+
+    if command == "list" {
+        let usage = "write: list things TYPE   or   list connections KIND";
+        let [what, label, more @ ..] = rest else {
+            return Err(usage.into());
+        };
+        let connections = match what.keyword().as_deref() {
+            Some("things") => false,
+            Some("connections") => true,
+            _ => return Err(usage.into()),
+        };
+        let allowed: &[&str] = if connections {
+            &["at", "limit"]
+        } else {
+            &["limit"]
+        };
+        let c = clauses("list", more, allowed)?;
+        let at = c
+            .get("at")
+            .cloned()
+            .flatten()
+            .map(|d| parse_date(&d))
+            .transpose()?;
+        let limit = c
+            .get("limit")
+            .cloned()
+            .flatten()
+            .map(|n| {
+                n.parse::<usize>()
+                    .map_err(|_| format!("limit must be a whole number, not '{n}'"))
+            })
+            .transpose()?;
+        return Ok(Some(Query::List {
+            connections,
+            label: label.text().to_string(),
+            at,
+            limit,
+        }));
     }
 
     let allowed: &[&str] = match command.as_str() {
@@ -376,6 +422,14 @@ fn clauses(
 }
 
 pub const HELP: &[(&str, &str)] = &[
+    (
+        "list things TYPE [limit N]",
+        "The things of one type, with their attributes.",
+    ),
+    (
+        "list connections KIND [at DAY] [limit N]",
+        "The connections of one kind, with their days.",
+    ),
     (
         "reach from X [at DAY] [why] [rule R]",
         "Everything X can reach. why adds one path to each.",
@@ -522,6 +576,94 @@ impl Session {
                     Some(p) => format!("using {} rules from {}", self.rules.len(), p.display()),
                     None => "using no rule file: any connection can be followed forward".into(),
                 }))
+            }
+            Query::List {
+                connections,
+                label,
+                at,
+                limit,
+            } => {
+                let limit = limit.unwrap_or(usize::MAX);
+                let attributes = |list: Vec<(u16, &str)>| -> Value {
+                    if list.is_empty() {
+                        return Value::Null;
+                    }
+                    let mut parts: Vec<String> = list
+                        .into_iter()
+                        .map(|(a, v)| format!("{}={v}", g.attrs.name(a)))
+                        .collect();
+                    parts.sort();
+                    Value::Text(parts.join(", "))
+                };
+                let (mut shown, mut total) = (0usize, 0usize);
+                if !connections {
+                    let Some(t) = g.types.get(&label) else {
+                        return Err(format!(
+                            "type '{label}' not found; the types are: {}",
+                            g.types.names().join(", ")
+                        ));
+                    };
+                    sink.columns(&[
+                        col("id", Text),
+                        col("name", Text),
+                        col("type", Text),
+                        col("attributes", Text),
+                    ])?;
+                    for n in 0..g.node_count() as NodeId {
+                        if g.node_type(n) != t {
+                            continue;
+                        }
+                        total += 1;
+                        if shown < limit {
+                            sink.row(vec![
+                                Value::text(g.key(n)),
+                                Value::text(g.name(n)),
+                                Value::text(&label),
+                                attributes(g.node_attrs_of(n)),
+                            ])?;
+                            shown += 1;
+                        }
+                    }
+                } else {
+                    let Some(k) = g.kinds.get(&label) else {
+                        return Err(format!(
+                            "kind '{label}' not found; the kinds are: {}",
+                            g.kinds.names().join(", ")
+                        ));
+                    };
+                    sink.columns(&[
+                        col("from", Text),
+                        col("to", Text),
+                        col("kind", Text),
+                        col("start", Date),
+                        col("end", Date),
+                        col("attributes", Text),
+                    ])?;
+                    for e in 0..g.edge_count() as u32 {
+                        if g.edge_kind(e) != k || (at.is_some() && !crate::walk::alive(g, e, at)) {
+                            continue;
+                        }
+                        total += 1;
+                        if shown < limit {
+                            sink.row(vec![
+                                Value::text(g.key(g.edge_from(e))),
+                                Value::text(g.key(g.edge_to(e))),
+                                Value::text(&label),
+                                date_or_null(g.edge_start(e)),
+                                date_or_null(g.edge_end(e)),
+                                attributes(g.edge_attrs_of(e)),
+                            ])?;
+                            shown += 1;
+                        }
+                    }
+                }
+                let what = if connections { "connections" } else { "things" };
+                let more = if shown < total {
+                    format!(", showing {shown}")
+                } else {
+                    String::new()
+                };
+                Ok(Some(format!("{total} {what} of {label}{}{more}", on(at))))
             }
             Query::Stats => {
                 sink.columns(&[col("what", Text), col("label", Text), col("count", Int)])?;

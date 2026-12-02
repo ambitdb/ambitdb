@@ -1,9 +1,10 @@
 # Running AmbitDB in production
 
-> [!WARNING]
-> AmbitDB is a prototype, and the server has **no passwords and no encryption yet**. Anyone who can
-> reach its port can ask it anything. Keep the port on `127.0.0.1` or on a private network that
-> only trusted programs can reach. Passwords and TLS are next on the roadmap.
+> [!IMPORTANT]
+> The data is a map of who can reach what. A server that other machines can reach must ask for a
+> token and use TLS; the server refuses to listen on a network address without both, unless it is
+> given `--insecure`. Users, tokens, TLS and serving several databases are explained in
+> [SERVER.md](SERVER.md).
 
 ## The shape of a deployment
 
@@ -32,11 +33,25 @@ user, with `/data` as its working directory.
 # Build a database from CSV once.
 docker run --rm -v "$PWD/data:/data" ghcr.io/ambitdb/ambitdb import /data/export --out /data/company.ambit
 
-# Serve it. Inside the container the server must listen on 0.0.0.0; the -p flag keeps the
-# port on this machine only.
+# Serve it on this machine only. Inside the container the server must listen on 0.0.0.0, and
+# -p keeps the port on 127.0.0.1, so --insecure (no token, no TLS) is safe here.
 docker run -d --name ambitdb --restart unless-stopped \
   -v "$PWD/data:/data" -p 127.0.0.1:7744:7744 \
-  ghcr.io/ambitdb/ambitdb serve /data/company.ambit --rules /data/rules.toml --listen 0.0.0.0:7744
+  ghcr.io/ambitdb/ambitdb serve /data/company.ambit --rules /data/rules.toml --listen 0.0.0.0:7744 --insecure
+```
+
+To serve other machines, give the server users and a certificate, kept in `/data` next to the
+databases. `serve /data/dbs` serves every `NAME.ambit` in that folder as the database `NAME`:
+
+```sh
+# Once: a user with a token (printed once), and a certificate (or use your CA's).
+docker run --rm -v "$PWD/data:/data" ghcr.io/ambitdb/ambitdb user add /data/users.toml --name app
+docker run --rm -v "$PWD/data:/data" ghcr.io/ambitdb/ambitdb tls self-signed --out /data/certs --host ambit.internal
+
+docker run -d --name ambitdb --restart unless-stopped \
+  -v "$PWD/data:/data" -p 7744:7744 \
+  ghcr.io/ambitdb/ambitdb serve /data/dbs --rules /data/rules.toml --listen 0.0.0.0:7744 \
+  --users /data/users.toml --tls-cert /data/certs/cert.pem --tls-key /data/certs/key.pem
 ```
 
 With Docker Compose:
@@ -45,7 +60,8 @@ With Docker Compose:
 services:
   ambitdb:
     image: ghcr.io/ambitdb/ambitdb:0.1
-    command: ["serve", "/data/company.ambit", "--rules", "/data/rules.toml", "--listen", "0.0.0.0:7744"]
+    # Local only (see ports below); for other machines add --users and --tls-cert/--tls-key instead.
+    command: ["serve", "/data/company.ambit", "--rules", "/data/rules.toml", "--listen", "0.0.0.0:7744", "--insecure"]
     volumes:
       - ./data:/data
     ports:
@@ -148,7 +164,7 @@ full check connects, sends a `Ping`, and expects a `Pong` (see
 
 | Not yet | Workaround |
 |---|---|
-| Passwords, TLS | Listen on `127.0.0.1` or a private network; put a TLS proxy in front if you must cross a network. |
+| Roles beyond "which databases" | Give read-only programs their own server, or their own users limited to some databases. |
 | Writes through the server | Run `sync`, `apply` and `compact` next to the file, then `reload`. |
 | Health endpoint and metrics | TCP check or Ping/Pong; the log on standard error. |
 | More than one server for the same data | Run one server per file; copy the file to scale reads. |

@@ -150,7 +150,8 @@ AmbitDB 0.1.0 listening on 127.0.0.1:7744: 475000 things, 1093522 connections
 
 Programs connect on port 7744 and speak AmbitDB's binary protocol, documented byte by byte in
 [docs/PROTOCOL.md](docs/PROTOCOL.md): typed result tables, row batches, `$1` parameters, and
-versioned handshakes. Drivers are on the [roadmap](#status).
+versioned handshakes. To serve other machines, several databases, users with tokens and TLS, see
+[docs/SERVER.md](docs/SERVER.md). Drivers are on the [roadmap](#status).
 
 Want something to play with? `ambitdb generate demo/ --people 100000` writes a realistic company
 of any size, with its rules.
@@ -279,10 +280,10 @@ AmbitDB is an **early prototype**, built in the open.
 | Works today | Next |
 |---|---|
 | CSV import, `.ambit` files, change log (`sync`, `apply`, `compact`) | Rust and Python drivers |
-| Query language: `reach`, `paths`, `diff`, `pairs`, `stats` | Passwords and TLS for the server |
+| Query language: `reach`, `paths`, `diff`, `pairs`, `stats`, `list` | Dated attribute changes (`set`) |
 | Rules with nested groups, filters, backward steps | Changes through the server |
 | Shell, one-shot queries (table, CSV, JSON) | More benchmarks, larger graphs |
-| Network server with its own binary protocol | 1.0: a stable file format and protocol |
+| Network server: binary protocol, TLS, tokens, several databases | 1.0: a stable file format and protocol |
 
 Versions before 1.0 do not promise a stable file format: re-import from CSV after upgrading.
 
