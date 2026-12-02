@@ -25,7 +25,9 @@ with the dates it was true. AmbitDB follows the chains, and tells you:
 
 - **what** a key or person can reach, today or on any past day,
 - **how**: the exact path, hop by hop, with the dates of each connection,
-- **what changed** between two days, and **which connection caused it**.
+- **what changed** between two days, and **which connection caused it**,
+- **where the risk is**: who reaches the most, what is most exposed, and which grant or unused
+  access to remove first.
 
 It runs as a single binary: a CLI and shell for people, and a server with its own binary protocol
 for programs.
@@ -100,6 +102,46 @@ Paths to Customer database, between 2026-11-10 and today: 2 gained one, 2 lost o
       cause: Engineering group -[temporary admin]-> Admin role, ended 2026-11-24
 ```
 
+Who has the most access, and who can reach the customer database?
+
+```console
+ambitdb> top identities limit 3
+id      name           type    reach  longest path
+──────  ─────────────  ──────  ─────  ────────────
+key     CI deploy key  key     4      3
+deploy  Deploy role    role    3      2
+con     Contractor     person  2      2
+(3 rows, 0.5 ms) 11 identities ranked by reach
+
+ambitdb> exposure of "Customer database"
+group  identities  of all  share
+─────  ──────────  ──────  ──────
+role   2           2       100.0%
+key    1           1       100.0%
+vault  1           1       100.0%
+(3 rows, 0.1 ms) 4 of 11 identities (36.4%) can reach Customer database, grouped by type
+```
+
+What should be removed first? `chokepoints` ranks the things that access passes through, and
+`unused` ranks grants nobody has used lately, both by the access that would really be lost:
+
+```console
+ambitdb> chokepoints to "Customer database"
+id      name           type   access lost  identities
+──────  ─────────────  ─────  ───────────  ──────────
+vault   Secrets vault  vault  2            2
+deploy  Deploy role    role   1            1
+(2 rows, 0.3 ms) 2 things sit in the middle of access to "Customer database"; ranked by the access lost if each one is removed
+
+ambitdb> unused days 20 at 2026-12-01
+from   from name          kind              to      to name            last used   idle days  access lost  identities
+─────  ─────────────────  ────────────────  ──────  ─────────────────  ──────────  ─────────  ───────────  ──────────
+eng    Engineering group  pushes code       repo    Source code        2026-09-01  91         3            3
+admin  Admin role         manages           bucket  Backup bucket      2026-11-05  26         1            1
+admin  Admin role         reads and writes  db      Customer database  never                  1            1
+(3 rows, 0.3 ms) 3 connections unused for 20 days before 2026-12-01; 3 of them give access to anything; ranked by the access lost if each one is removed
+```
+
 Every output above is real; the data is in [`tests/fixtures/company`](tests/fixtures/company).
 
 ## Why AmbitDB
@@ -109,6 +151,9 @@ Every output above is real; the data is in [`tests/fixtures/company`](tests/fixt
   state with one command (`ambitdb sync`).
 - **Answers come with reasons.** `paths` shows the chain hop by hop; `diff` names the connection
   whose start or end changed the answer.
+- **Questions security teams ask, in one line.** Rank identities by blast radius or path depth,
+  targets by exposure, chokepoints and unused grants by the access they really carry, and find
+  every path between two groups (`find from type key where vendor=aws to type database`).
 - **Rules say which chains count.** "A person, through any number of nested groups, to a role, to
   what the role holds" is a few lines of TOML, not a recursive query
   ([rules](docs/GUIDE.md#rules)).
@@ -151,7 +196,23 @@ AmbitDB 0.1.0 listening on 127.0.0.1:7744: 475000 things, 1093522 connections
 Programs connect on port 7744 and speak AmbitDB's binary protocol, documented byte by byte in
 [docs/PROTOCOL.md](docs/PROTOCOL.md): typed result tables, row batches, `$1` parameters, and
 versioned handshakes. To serve other machines, several databases, users with tokens and TLS, see
-[docs/SERVER.md](docs/SERVER.md). Drivers are on the [roadmap](#status).
+[docs/SERVER.md](docs/SERVER.md).
+
+**Drivers:**
+
+- **Python**: [ambitdb-python](https://github.com/ambitdb/ambitdb-python), pure Python, with
+  pandas DataFrames.
+
+  ```python
+  import ambitdb
+
+  with ambitdb.connect("ambitdb://localhost:7744/acme") as db:
+      for row in db.query("reach from $1 at $2", "CI deploy key", "2026-11-10"):
+          print(row["id"], row["name"])
+  ```
+
+- **JDBC**: [ambitdb-jdbc](https://github.com/ambitdb/ambitdb-jdbc), for DataGrip, DBeaver,
+  IntelliJ, BI tools and Java programs.
 
 Want something to play with? `ambitdb generate demo/ --people 100000` writes a realistic company
 of any size, with its rules.
@@ -279,11 +340,12 @@ AmbitDB is an **early prototype**, built in the open.
 
 | Works today | Next |
 |---|---|
-| CSV import, `.ambit` files, change log (`sync`, `apply`, `compact`) | Rust and Python drivers |
-| Query language: `reach`, `paths`, `diff`, `pairs`, `stats`, `list` | Dated attribute changes (`set`) |
+| CSV import, `.ambit` files, change log (`sync`, `apply`, `compact`) | A Rust driver; the Python client on PyPI |
+| Query language: `reach`, `paths`, `diff`, `pairs`, `find`, `top`, `exposure`, `chokepoints`, `unused`, `stats`, `list` | Dated attribute changes (`set`) |
 | Rules with nested groups, filters, backward steps | Changes through the server |
 | Shell, one-shot queries (table, CSV, JSON) | More benchmarks, larger graphs |
 | Network server: binary protocol, TLS, tokens, several databases | 1.0: a stable file format and protocol |
+| Drivers: [Python](https://github.com/ambitdb/ambitdb-python), [JDBC](https://github.com/ambitdb/ambitdb-jdbc) | |
 
 Versions before 1.0 do not promise a stable file format: re-import from CSV after upgrading.
 
