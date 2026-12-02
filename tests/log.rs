@@ -20,7 +20,7 @@ fn fresh(name: &str) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("ambitdb-log-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/company");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/company");
     let db = dir.join("co.ambit");
     format::write(&load_dir(&src).unwrap(), &db).unwrap();
     (dir, db)

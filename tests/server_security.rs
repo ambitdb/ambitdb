@@ -36,7 +36,7 @@ fn run(cmd: &mut Command) -> String {
 fn two_databases(dir: &Path) -> PathBuf {
     let data = dir.join("data");
     std::fs::create_dir_all(&data).unwrap();
-    let company = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/company");
+    let company = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/company");
     for name in ["acme", "globex"] {
         run(bin()
             .arg("import")

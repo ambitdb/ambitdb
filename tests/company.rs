@@ -1,4 +1,4 @@
-//! Checks the engine against the made-up company in `examples/company`, where every answer
+//! Checks the engine against the made-up company in `tests/fixtures/company`, where every answer
 //! can be worked out by hand.
 
 use std::path::Path;
@@ -11,7 +11,7 @@ use ambitdb::walk::{render_path, Walker};
 fn company() -> Graph {
     load_dir(Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/examples/company"
+        "/tests/fixtures/company"
     )))
     .unwrap()
 }
@@ -20,7 +20,7 @@ fn company_rules(g: &Graph) -> Vec<Rule> {
     load_rules(
         Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/examples/company/rules.toml"
+            "/tests/fixtures/company/rules.toml"
         )),
         g,
     )

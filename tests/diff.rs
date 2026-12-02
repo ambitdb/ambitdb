@@ -10,7 +10,7 @@ use ambitdb::time::parse_date;
 use ambitdb::walk::Walker;
 
 fn company() -> (Graph, Vec<Rule>) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/company");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/company");
     let g = load_dir(&dir).unwrap();
     let rules = load_rules(&dir.join("rules.toml"), &g).unwrap();
     (g, rules)

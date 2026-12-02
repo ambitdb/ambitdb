@@ -7,7 +7,7 @@ Everything AmbitDB does, command by command. For an overview, see the [README](.
 AmbitDB runs on a `.ambit` file. You build one from CSV with `import`:
 
 ```
-$ ambitdb import examples/company --out company.ambit
+$ ambitdb import tests/fixtures/company --out company.ambit
 $ ambitdb reach company.ambit --from "CI deploy key"
 ```
 
