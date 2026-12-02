@@ -88,8 +88,9 @@ pub fn generate(dir: &Path, people: u64, seed: u64) -> Result<Summary, String> {
         w: writer(&dir.join("edges.csv"))?,
         count: 0,
         rng: Rng::new(seed ^ 0x5eed_da7e),
+        usage: Rng::new(seed ^ 0x05ed_1a57),
     };
-    writeln!(out.w, "from,to,kind,start,end,is_creator").map_err(io)?;
+    writeln!(out.w, "from,to,kind,start,end,is_creator,last_used").map_err(io)?;
 
     // People join about 3 groups each; some groups are much more popular than others.
     for p in 0..s.people {
@@ -243,6 +244,8 @@ struct EdgeWriter {
     w: BufWriter<File>,
     count: u64,
     rng: Rng,
+    /// Draws `last_used` days; its own generator, so usage never changes the shape or the dates.
+    usage: Rng,
 }
 
 impl EdgeWriter {
@@ -262,9 +265,21 @@ impl EdgeWriter {
         } else {
             String::new()
         };
+        // Keys record when they last used a role or policy: some never, the rest on a day
+        // between their start and the end of the generated year.
+        let last_used = if kind == "uses" || kind == "attached" {
+            if self.usage.chance(0.2) {
+                "never".to_string()
+            } else {
+                let span = (FIRST_DAY + START_SPREAD as i32 + 30 - start).max(1) as u64;
+                crate::time::format_date(start + self.usage.below(span) as i32)
+            }
+        } else {
+            String::new()
+        };
         writeln!(
             self.w,
-            "{fp}{f},{tp}{t},{kind},{},{end},{is_creator}",
+            "{fp}{f},{tp}{t},{kind},{},{end},{is_creator},{last_used}",
             crate::time::format_date(start)
         )
         .map_err(|e| e.to_string())?;
