@@ -10,6 +10,7 @@
 //! stats
 //! top identities [by reach|depth] [type T] [at DAY] [rule R] [limit N]
 //! top targets [type T] [at DAY] [rule R] [limit N]
+//! exposure of X [by type|ATTR] [at DAY] [rule R]
 //! find from SELECTOR to SELECTOR [at DAY] [rule R] [limit N] [why] [count]
 //!     SELECTOR: a name or id, or [type T] [where COND [and COND ...]],
 //!     COND: attr=value, attr!=value or attr~value (contains, any case); attr can be name or id
@@ -197,6 +198,13 @@ pub enum Query {
         limit: Option<usize>,
         why: bool,
         count: bool,
+    },
+    /// How many identities can reach one thing, in total and grouped by type or an attribute.
+    Exposure {
+        of: String,
+        by: Option<String>,
+        at: Option<i32>,
+        rule: Option<String>,
     },
     Stats,
     UseRules(Option<String>),
@@ -390,6 +398,26 @@ pub fn parse(line: &str) -> Result<Option<Query>, String> {
             label: label.text().to_string(),
             at,
             limit,
+        }));
+    }
+
+    if command == "exposure" {
+        let c = clauses("exposure", rest, &["of", "by", "at", "rule"])?;
+        let of = c
+            .get("of")
+            .cloned()
+            .flatten()
+            .ok_or("exposure needs 'of', for example: exposure of db")?;
+        return Ok(Some(Query::Exposure {
+            of,
+            by: c.get("by").cloned().flatten(),
+            at: c
+                .get("at")
+                .cloned()
+                .flatten()
+                .map(|d| parse_date(&d))
+                .transpose()?,
+            rule: c.get("rule").cloned().flatten(),
         }));
     }
 
@@ -682,6 +710,10 @@ fn clauses(
 
 pub const HELP: &[(&str, &str)] = &[
     (
+        "exposure of X [by type|ATTR] [at DAY]",
+        "How many identities can reach X, as a count and a share, grouped by type or an attribute.",
+    ),
+    (
         "find from SELECTOR to SELECTOR [why] [count] [limit N]",
         "Every path between two groups of things. SELECTOR: a name, or type T where attr=v / attr~v.",
     ),
@@ -847,6 +879,69 @@ impl Session {
                     Some(p) => format!("using {} rules from {}", self.rules.len(), p.display()),
                     None => "using no rule file: any connection can be followed forward".into(),
                 }))
+            }
+            Query::Exposure { of, by, at, rule } => {
+                let rules = self.pick(&rule)?;
+                let dst = g.find(&of)?;
+                let by = by.unwrap_or_else(|| "type".into());
+                let group = |n: NodeId| -> String {
+                    let v = match by.as_str() {
+                        "type" => Some(g.type_name(n)),
+                        "name" => Some(g.name(n)),
+                        a => g.attrs.get(a).and_then(|id| g.node_attr(n, id)),
+                    };
+                    v.unwrap_or("(none)").to_string()
+                };
+                // Everyone who could start a path, and everyone whose path reaches `dst`: one walk
+                // backward from `dst` per rule instead of a walk forward from every identity.
+                let starts = starting_points(g, &rules);
+                let mut walker = crate::walk::Walker::new();
+                let mut reaching: crate::hash::FxHashSet<NodeId> = Default::default();
+                for r in &rules {
+                    reaching.extend(walker.run_reverse(g, r, dst, at));
+                }
+                let mut totals: std::collections::BTreeMap<String, (i64, i64)> = Default::default();
+                for &s in &starts {
+                    totals.entry(group(s)).or_default().1 += 1;
+                }
+                for &s in &reaching {
+                    totals.entry(group(s)).or_default().0 += 1;
+                }
+                let mut rows: Vec<(String, i64, i64)> = totals
+                    .into_iter()
+                    .filter(|(_, (n, _))| *n > 0)
+                    .map(|(k, (n, of))| (k, n, of))
+                    .collect();
+                rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                let pct = |n: i64, of: i64| {
+                    if of == 0 {
+                        "-".to_string()
+                    } else {
+                        format!("{:.1}%", n as f64 * 100.0 / of as f64)
+                    }
+                };
+                sink.columns(&[
+                    col("group", Text),
+                    col("identities", Int),
+                    col("of all", Int),
+                    col("share", Text),
+                ])?;
+                for (k, n, of) in &rows {
+                    sink.row(vec![
+                        Value::Text(k.clone()),
+                        Value::Int(*n),
+                        Value::Int(*of),
+                        Value::Text(pct(*n, *of)),
+                    ])?;
+                }
+                Ok(Some(format!(
+                    "{} of {} identities ({}) can reach {}, grouped by {by}{}",
+                    reaching.len(),
+                    starts.len(),
+                    pct(reaching.len() as i64, starts.len() as i64),
+                    g.name(dst),
+                    on(at)
+                )))
             }
             Query::Find {
                 from,

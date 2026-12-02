@@ -509,3 +509,90 @@ fn find_agrees_with_pairs() {
         );
     }
 }
+
+/// (group, identities, of all) rows of an exposure answer.
+fn exposure_rows(c: &Collect) -> Vec<(String, i64, i64)> {
+    c.rows
+        .iter()
+        .map(|r| match (&r[1], &r[2]) {
+            (Value::Int(n), Value::Int(of)) => (r[0].display(), *n, *of),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn exposure_counts_who_can_reach_a_thing() {
+    let mut s = session();
+    let c = ask(&mut s, "exposure of db");
+    let names: Vec<&str> = c.cols.iter().map(|c| c.name).collect();
+    assert_eq!(names, ["group", "identities", "of all", "share"]);
+    let rows = exposure_rows(&c);
+    assert_eq!(
+        rows.iter().map(|r| r.1).sum::<i64>(),
+        4,
+        "same as top targets"
+    );
+    assert_eq!(rows[0], ("role".into(), 2, 2));
+    assert_eq!(c.rows[0][3].display(), "100.0%");
+
+    // Grouped by an attribute; things without it are "(none)".
+    let rows = exposure_rows(&ask(&mut s, "exposure of db by exposure"));
+    assert_eq!(rows, [("(none)".into(), 3, 9), ("public".into(), 1, 2)]);
+
+    // On an earlier day the temporary admin grant was still there.
+    let earlier = exposure_rows(&ask(&mut s, "exposure of db at 2026-11-17"));
+    assert_eq!(earlier.iter().map(|r| r.1).sum::<i64>(), 6);
+    assert!(earlier.contains(&("person".into(), 1, 2)));
+
+    assert!(parse("exposure by type")
+        .unwrap_err()
+        .contains("needs 'of'"));
+    let mut c = Collect::default();
+    assert!(s.execute("exposure of nobody", &mut c).is_err());
+}
+
+#[test]
+fn exposure_agrees_with_forward_walks() {
+    let dir = std::env::temp_dir().join(format!("ambitdb-exposure-{}", std::process::id()));
+    ambitdb::generate::generate(&dir, 200, 5).unwrap();
+    let rules_path = dir.join("rules.toml");
+    let mut s = Session::open(&dir, Some(&rules_path)).unwrap();
+    let g = load_dir(&dir).unwrap();
+    let rules = ambitdb::rules::load_rules(&rules_path, &g).unwrap();
+    let starts = ambitdb::batch::starting_points(&g, &rules);
+    let mut w = ambitdb::walk::Walker::new();
+
+    // What each identity reaches, walking forward.
+    let reaches: Vec<(u32, std::collections::HashSet<u32>)> = starts
+        .iter()
+        .map(|&src| {
+            let mut all = std::collections::HashSet::new();
+            for r in &rules {
+                all.extend(w.run(&g, r, src, None, false).into_iter().map(|f| f.node));
+            }
+            (src, all)
+        })
+        .collect();
+    let mut per_type: std::collections::HashMap<String, i64> = Default::default();
+    for &src in &starts {
+        *per_type.entry(g.type_name(src).to_string()).or_default() += 1;
+    }
+
+    let c = ask(&mut s, "top targets limit 10");
+    for target in column(&c, "id") {
+        let dst = g.find(&target).unwrap();
+        let mut expect: std::collections::HashMap<String, i64> = Default::default();
+        for (src, all) in &reaches {
+            if all.contains(&dst) {
+                *expect.entry(g.type_name(*src).to_string()).or_default() += 1;
+            }
+        }
+        let got = exposure_rows(&ask(&mut s, &format!("exposure of \"{target}\"")));
+        assert_eq!(got.len(), expect.len(), "groups for {target}");
+        for (group, n, of) in got {
+            assert_eq!(n, expect[&group], "{target} / {group}");
+            assert_eq!(of, per_type[&group], "{group} total");
+        }
+    }
+}
