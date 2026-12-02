@@ -689,3 +689,165 @@ fn chokepoints_agree_with_removing_every_thing() {
         "a generated company has chokepoints: {got:?}"
     );
 }
+
+/// (from, kind, to, last used, access lost, identities) rows of an unused answer.
+fn unused_rows(c: &Collect) -> Vec<(String, String, String, String, i64, i64)> {
+    c.rows
+        .iter()
+        .map(|r| match (&r[7], &r[8]) {
+            (Value::Int(n), Value::Int(w)) => (
+                r[0].display(),
+                r[2].display(),
+                r[3].display(),
+                r[5].display(),
+                *n,
+                *w,
+            ),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn unused_ranks_idle_connections_by_the_access_they_give() {
+    let mut s = session();
+    let c = ask(&mut s, "unused days 20 at 2026-12-01");
+    let names: Vec<&str> = c.cols.iter().map(|c| c.name).collect();
+    assert_eq!(
+        names,
+        [
+            "from",
+            "from name",
+            "kind",
+            "to",
+            "to name",
+            "last used",
+            "idle days",
+            "access lost",
+            "identities"
+        ]
+    );
+    let row = |f: &str, k: &str, t: &str, last: &str, n: i64, w: i64| {
+        (f.into(), k.into(), t.into(), last.into(), n, w)
+    };
+    assert_eq!(
+        unused_rows(&c),
+        [
+            row("eng", "pushes code", "repo", "2026-09-01", 3, 3),
+            row("admin", "manages", "bucket", "2026-11-05", 1, 1),
+            row("admin", "reads and writes", "db", "never", 1, 1),
+        ]
+    );
+    // Idle days are counted from the given day; never-used connections have none.
+    assert_eq!(c.rows[0][6], Value::Int(91));
+    assert_eq!(c.rows[2][6], Value::Null);
+
+    // A longer window leaves the oldest and the never used; a kind, and a target, narrow it down.
+    assert_eq!(
+        unused_rows(&ask(&mut s, "unused at 2026-12-01")),
+        [
+            row("eng", "pushes code", "repo", "2026-09-01", 3, 3),
+            row("admin", "reads and writes", "db", "never", 1, 1)
+        ]
+    );
+    assert_eq!(
+        unused_rows(&ask(&mut s, "unused manages days 20 at 2026-12-01")),
+        [row("admin", "manages", "bucket", "2026-11-05", 1, 1)]
+    );
+    assert_eq!(
+        unused_rows(&ask(&mut s, "unused at 2026-12-01 days 20 to db")),
+        [row("admin", "reads and writes", "db", "never", 1, 1)]
+    );
+    // While the temporary admin grant was alive, the admin role carried more access.
+    assert_eq!(
+        unused_rows(&ask(&mut s, "unused \"reads and writes\" at 2026-11-17")),
+        [row("admin", "reads and writes", "db", "never", 3, 3)]
+    );
+
+    assert!(parse("unused days soon")
+        .unwrap_err()
+        .contains("whole number"));
+    let mut c = Collect::default();
+    let err = s.execute("unused nothing", &mut c).unwrap_err();
+    assert!(err.contains("kind 'nothing' not found"), "{err}");
+}
+
+#[test]
+fn unused_needs_last_used_dates() {
+    let dir = std::env::temp_dir().join(format!("ambitdb-nolast-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("nodes.csv"), "id,type\na,key\nb,role\n").unwrap();
+    std::fs::write(dir.join("edges.csv"), "from,to,kind\na,b,uses\n").unwrap();
+    let mut s = Session::open(&dir, None).unwrap();
+    let mut c = Collect::default();
+    let err = s.execute("unused", &mut c).unwrap_err();
+    assert!(err.contains("no connection has a last_used date"), "{err}");
+}
+
+#[test]
+fn unused_agrees_with_removing_every_idle_connection() {
+    let dir = std::env::temp_dir().join(format!("ambitdb-unused-{}", std::process::id()));
+    ambitdb::generate::generate(&dir, 80, 9).unwrap();
+    let rules_path = dir.join("rules.toml");
+    let mut s = Session::open(&dir, Some(&rules_path)).unwrap();
+    let g = load_dir(&dir).unwrap();
+    let rules = ambitdb::rules::load_rules(&rules_path, &g).unwrap();
+    let starts = ambitdb::batch::starting_points(&g, &rules);
+    let day = parse_date("2026-12-01").unwrap();
+    let last_used = g.attrs.get("last_used").unwrap();
+
+    // Alive connections last used more than 30 days before the day, or never.
+    let idle: Vec<u32> = (0..g.edge_count() as u32)
+        .filter(|&e| ambitdb::walk::alive(&g, e, Some(day)))
+        .filter(|&e| match g.edge_attr(e, last_used) {
+            None | Some("") => false,
+            Some("never") => true,
+            Some(d) => parse_date(d).unwrap() < day - 30,
+        })
+        .collect();
+    assert!(idle.len() > 20, "the generator marks idle connections");
+
+    let mut ends = ambitdb::batch::Ends::default();
+    let reach = |ends: &mut ambitdb::batch::Ends, src: u32| -> std::collections::HashSet<u32> {
+        ends.compute(&g, &rules, src, Some(day))
+            .map(|(e, _)| e)
+            .collect()
+    };
+    let before: Vec<_> = starts.iter().map(|&src| reach(&mut ends, src)).collect();
+    let mut expect: Vec<(String, String, String, i64, i64)> = Vec::new();
+    for &e in &idle {
+        ends.block_edge(Some(e));
+        let (mut cut, mut who) = (0i64, 0i64);
+        for (i, &src) in starts.iter().enumerate() {
+            let lost = before[i].len() - reach(&mut ends, src).len();
+            if lost > 0 {
+                cut += lost as i64;
+                who += 1;
+            }
+        }
+        if cut > 0 {
+            let k = |n: u32| g.key(n).to_string();
+            expect.push((
+                k(g.edge_from(e)),
+                g.kind_name(e).to_string(),
+                k(g.edge_to(e)),
+                cut,
+                who,
+            ));
+        }
+    }
+    ends.block_edge(None);
+    expect.sort_by(|a, b| {
+        (b.3, b.4)
+            .cmp(&(a.3, a.4))
+            .then((&a.0, &a.2, &a.1).cmp(&(&b.0, &b.2, &b.1)))
+    });
+
+    let got: Vec<(String, String, String, i64, i64)> =
+        unused_rows(&ask(&mut s, "unused days 30 at 2026-12-01 limit 15"))
+            .into_iter()
+            .map(|(f, k, t, _, n, w)| (f, k, t, n, w))
+            .collect();
+    assert_eq!(got, expect[..15.min(expect.len())]);
+    assert!(got.len() >= 10, "{got:?}");
+}

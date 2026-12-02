@@ -69,6 +69,8 @@ pub struct Walker {
     stack: Vec<(NodeId, u16, Option<Parent>, u32)>,
     /// A thing forward walks never enter, as if it were removed (see `block`).
     blocked: Option<NodeId>,
+    /// A connection forward walks never follow, as if it were removed (see `block_edge`).
+    blocked_edge: Option<EdgeId>,
 }
 
 impl Walker {
@@ -80,6 +82,11 @@ impl Walker {
     /// so they neither reach it nor pass through it. `None` lifts the block.
     pub fn block(&mut self, n: Option<NodeId>) {
         self.blocked = n;
+    }
+
+    /// Makes later forward walks act as if connection `e` were removed. `None` lifts the block.
+    pub fn block_edge(&mut self, e: Option<EdgeId>) {
+        self.blocked_edge = e;
     }
 
     /// Everything `src` reaches under `rule` on day `at`, in the order found (nearest first).
@@ -110,7 +117,7 @@ impl Walker {
                     Dir::In => g.in_edges(n),
                 };
                 for &e in edges.0.iter().chain(edges.1) {
-                    if !alive(g, e, at) || !step.edge_ok(g, e) {
+                    if !alive(g, e, at) || !step.edge_ok(g, e) || self.blocked_edge == Some(e) {
                         continue;
                     }
                     let hop = Hop {

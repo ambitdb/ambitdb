@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 
-use crate::graph::{Graph, NodeId};
+use crate::graph::{EdgeId, Graph, NodeId};
 use crate::hash::FxHashMap;
 use crate::rules::Rule;
 use crate::walk::Walker;
@@ -81,6 +81,11 @@ impl Ends {
     /// Makes later `compute` calls act as if thing `n` were removed (see `Walker::block`).
     pub fn block(&mut self, n: Option<NodeId>) {
         self.walker.block(n);
+    }
+
+    /// Makes later `compute` calls act as if connection `e` were removed.
+    pub fn block_edge(&mut self, e: Option<EdgeId>) {
+        self.walker.block_edge(e);
     }
 
     /// The fewest connections to `end` found by the last `compute`.
