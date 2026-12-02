@@ -43,6 +43,9 @@ impl Hop {
 pub struct Found {
     pub node: NodeId,
     pub path: Option<Vec<Hop>>,
+    /// Connections on the shortest path from the start: the walk is breadth-first, so the first
+    /// time a thing is reached is by a shortest path.
+    pub hops: u32,
 }
 
 type Key = u64;
@@ -61,13 +64,29 @@ pub struct Walker {
     visited: FxHashSet<Key>,
     parents: FxHashMap<Key, Parent>,
     accepted: FxHashSet<NodeId>,
-    queue: VecDeque<(NodeId, u16)>,
-    stack: Vec<(NodeId, u16, Option<Parent>)>,
+    /// (thing, rule position, connections followed so far)
+    queue: VecDeque<(NodeId, u16, u32)>,
+    stack: Vec<(NodeId, u16, Option<Parent>, u32)>,
+    /// A thing forward walks never enter, as if it were removed (see `block`).
+    blocked: Option<NodeId>,
+    /// A connection forward walks never follow, as if it were removed (see `block_edge`).
+    blocked_edge: Option<EdgeId>,
 }
 
 impl Walker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Makes later forward walks (`run`) act as if thing `n` were removed: they never enter it,
+    /// so they neither reach it nor pass through it. `None` lifts the block.
+    pub fn block(&mut self, n: Option<NodeId>) {
+        self.blocked = n;
+    }
+
+    /// Makes later forward walks act as if connection `e` were removed. `None` lifts the block.
+    pub fn block_edge(&mut self, e: Option<EdgeId>) {
+        self.blocked_edge = e;
     }
 
     /// Everything `src` reaches under `rule` on day `at`, in the order found (nearest first).
@@ -89,8 +108,8 @@ impl Walker {
             return found;
         }
 
-        self.visit(rule, src, src, 0, None, with_paths, &mut found);
-        while let Some((n, s)) = self.queue.pop_front() {
+        self.visit(rule, src, src, 0, None, with_paths, 0, &mut found);
+        while let Some((n, s, depth)) = self.queue.pop_front() {
             for &(step_index, next) in &rule.states[s as usize].trans {
                 let step = &rule.steps[step_index as usize];
                 let edges = match step.dir {
@@ -98,7 +117,7 @@ impl Walker {
                     Dir::In => g.in_edges(n),
                 };
                 for &e in edges.0.iter().chain(edges.1) {
-                    if !alive(g, e, at) || !step.edge_ok(g, e) {
+                    if !alive(g, e, at) || !step.edge_ok(g, e) || self.blocked_edge == Some(e) {
                         continue;
                     }
                     let hop = Hop {
@@ -106,7 +125,7 @@ impl Walker {
                         dir: step.dir,
                     };
                     let m = hop.arrives_at(g);
-                    if !step.to.ok(g, m) {
+                    if !step.to.ok(g, m) || self.blocked == Some(m) {
                         continue;
                     }
                     self.visit(
@@ -116,6 +135,7 @@ impl Walker {
                         next,
                         Some((key(n, s), Some(hop))),
                         with_paths,
+                        depth + 1,
                         &mut found,
                     );
                 }
@@ -139,10 +159,11 @@ impl Walker {
         s: u16,
         parent: Option<Parent>,
         with_paths: bool,
+        depth: u32,
         found: &mut Vec<Found>,
     ) {
-        self.stack.push((n, s, parent));
-        while let Some((n, s, parent)) = self.stack.pop() {
+        self.stack.push((n, s, parent, depth));
+        while let Some((n, s, parent, depth)) = self.stack.pop() {
             let k = key(n, s);
             if !self.visited.insert(k) {
                 continue;
@@ -156,11 +177,12 @@ impl Walker {
                 found.push(Found {
                     node: n,
                     path: None,
+                    hops: depth,
                 });
             }
-            self.queue.push_back((n, s));
+            self.queue.push_back((n, s, depth));
             for &t in &rule.states[s as usize].eps {
-                self.stack.push((n, t, Some((k, None))));
+                self.stack.push((n, t, Some((k, None)), depth));
             }
         }
     }
@@ -181,7 +203,7 @@ impl Walker {
         let mut found = Vec::new();
 
         self.visit_reverse(g, rule, dst, dst, rule.accept, &mut found);
-        while let Some((n, s)) = self.queue.pop_front() {
+        while let Some((n, s, _)) = self.queue.pop_front() {
             for &(step_index, prev) in &rule.rev[s as usize].trans {
                 let step = &rule.steps[step_index as usize];
                 // Going forward, this step arrived at `n`, so `n` must pass the step's filter.
@@ -218,17 +240,17 @@ impl Walker {
         s: u16,
         found: &mut Vec<NodeId>,
     ) {
-        self.stack.push((n, s, None));
-        while let Some((n, s, _)) = self.stack.pop() {
+        self.stack.push((n, s, None, 0));
+        while let Some((n, s, _, _)) = self.stack.pop() {
             if !self.visited.insert(key(n, s)) {
                 continue;
             }
             if s == 0 && n != dst && rule.start.ok(g, n) && self.accepted.insert(n) {
                 found.push(n);
             }
-            self.queue.push_back((n, s));
+            self.queue.push_back((n, s, 0));
             for &t in &rule.rev[s as usize].eps {
-                self.stack.push((n, t, None));
+                self.stack.push((n, t, None, 0));
             }
         }
     }

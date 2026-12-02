@@ -7,7 +7,7 @@ Everything AmbitDB does, command by command. For an overview, see the [README](.
 AmbitDB runs on a `.ambit` file. You build one from CSV with `import`:
 
 ```
-$ ambitdb import examples/company --out company.ambit
+$ ambitdb import tests/fixtures/company --out company.ambit
 $ ambitdb reach company.ambit --from "CI deploy key"
 ```
 
@@ -39,6 +39,13 @@ the command; names with spaces go in quotes; `--` starts a comment.
 | `diff since DAY [until DAY] from X` | What X gained and lost access to, with causes. |
 | `diff since DAY [until DAY] to Y [limit N]` | Which things gained or lost a path to Y. |
 | `pairs [count] [at DAY] [limit N] [rule R]` | Every (start, end) pair the rules allow. |
+| `top identities [by reach\|depth] [type T] [at DAY] [rule R] [limit N]` | Identities ranked by how many things they reach (their blast radius), or by the length of their longest path (the most indirect access). Default: top 20 by reach. |
+| `top targets [type T] [at DAY] [rule R] [limit N]` | Things ranked by how many identities can reach them, and that number as a share of all identities: the most exposed. |
+| `exposure of X [by type\|ATTR] [at DAY] [rule R]` | How many identities can reach X, and that share of all identities, grouped by type (the default), by `name`, or by any attribute: "which vendors' identities can reach the payments database". Identities without the attribute are grouped as `(none)`. |
+| `chokepoints [TYPE] [to SELECTOR] [at DAY] [rule R] [limit N]` | The groups, roles and other things in the middle of paths, ranked by how much access would be lost if each one were removed: `access lost` counts (identity, target) pairs with no other path left, `identities` counts the identities that lose something. `TYPE` ranks only things of that type; `to` counts only access to matching targets ("which group to remove so fewer identities reach the database"). The numbers are exact: the busiest candidates are walked again without each one. |
+| `unused [KIND] [days N] [to SELECTOR] [at DAY] [rule R] [limit N]` | Connections that are alive but were not used for N days (default 90) before `at` (default today), ranked by the access lost if each one were removed: unused access that is safe and worthwhile to take away. Needs a `last_used` column in `edges.csv` (YYYY-MM-DD, or `never`); connections without one are not tracked and never listed. |
+| `find from SELECTOR to SELECTOR [at DAY] [rule R] [limit N] [why] [count]` | Every path from one group of things to another: "which public keys reach a database", "which AWS keys reach anything named admin". A SELECTOR is a name or id, or `type T` with `where` conditions joined by `and`: `attr=value`, `attr!=value`, or `attr~value` (contains, any case). `name` and `id` work as attributes. An empty selector means anything. |
+| `list things TYPE [limit N]` / `list connections KIND [at DAY] [limit N]` | The things of one type, or the connections of one kind. |
 | `stats` | Counts of things and connections by type and kind. |
 | `use rules "FILE"` / `use rules none` | Rules for the queries that follow. |
 
@@ -103,6 +110,9 @@ from,to,kind,start,end
 key,deploy,uses,2026-11-03,
 eng,admin,temporary admin,2026-11-10,2026-11-24
 ```
+
+A `last_used` column (YYYY-MM-DD, or `never`) records when a connection was last used, for the
+`unused` query; leave it empty for connections whose use is not tracked.
 
 Connections whose ends are not known things are skipped, and the count is reported.
 

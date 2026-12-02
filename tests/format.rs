@@ -9,7 +9,7 @@ use ambitdb::rules::{any_path, load_rules};
 use ambitdb::walk::{render_path, Walker};
 
 fn company_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/company")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/company")
 }
 
 /// A fresh temporary path for one test.

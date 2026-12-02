@@ -10,7 +10,7 @@ use ambitdb::query::{Collect, Session, Value};
 use ambitdb::wire::{self, Body, Fields};
 
 fn company() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/company")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/company")
 }
 
 /// A server on a free port. Stopped when dropped.
