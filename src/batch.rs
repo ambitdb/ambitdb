@@ -28,6 +28,8 @@ pub fn starting_points(g: &Graph, rules: &[Rule]) -> Vec<NodeId> {
 pub struct Ends {
     walker: Walker,
     per_end: FxHashMap<NodeId, Vec<u16>>,
+    /// Fewest connections from the start to each end, over all rules.
+    hops: FxHashMap<NodeId, u32>,
     order: Vec<NodeId>,
 }
 
@@ -36,6 +38,7 @@ impl Default for Ends {
         Ends {
             walker: Walker::new(),
             per_end: FxHashMap::default(),
+            hops: FxHashMap::default(),
             order: Vec::new(),
         }
     }
@@ -51,9 +54,12 @@ impl Ends {
         at: Option<i32>,
     ) -> impl Iterator<Item = (NodeId, &[u16])> {
         self.per_end.clear();
+        self.hops.clear();
         self.order.clear();
         for (ri, rule) in rules.iter().enumerate() {
             for f in self.walker.run(g, rule, src, at, false) {
+                let h = self.hops.entry(f.node).or_insert(f.hops);
+                *h = (*h).min(f.hops);
                 let order = &mut self.order;
                 self.per_end
                     .entry(f.node)
@@ -65,6 +71,11 @@ impl Ends {
             }
         }
         self.order.iter().map(|n| (*n, self.per_end[n].as_slice()))
+    }
+
+    /// The fewest connections to `end` found by the last `compute`.
+    pub fn hops(&self, end: NodeId) -> u32 {
+        self.hops.get(&end).copied().unwrap_or(0)
     }
 }
 

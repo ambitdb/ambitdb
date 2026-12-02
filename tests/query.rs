@@ -274,3 +274,121 @@ fn list_shows_the_things_of_a_type_and_the_connections_of_a_kind() {
         assert!(parse(bad).is_err(), "{bad}");
     }
 }
+
+/// Rows of an answer as (id, int column) pairs, in order.
+fn ranked(c: &Collect, value: &str) -> Vec<(String, i64)> {
+    let id = c.cols.iter().position(|col| col.name == "id").unwrap();
+    let v = c.cols.iter().position(|col| col.name == value).unwrap();
+    c.rows
+        .iter()
+        .map(|r| match &r[v] {
+            Value::Int(n) => (r[id].display(), *n),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn top_identities_ranks_by_reach_and_by_depth() {
+    let mut s = session();
+    let c = ask(&mut s, "top identities limit 4");
+    assert_eq!(
+        ranked(&c, "reach"),
+        [
+            ("key".into(), 4),
+            ("deploy".into(), 3),
+            ("con".into(), 2),
+            ("dev".into(), 2)
+        ]
+    );
+    assert_eq!(ranked(&c, "longest path")[0], ("key".into(), 3)); // key -> deploy -> vault -> db
+
+    let c = ask(&mut s, "top identities by depth limit 1");
+    assert_eq!(ranked(&c, "longest path"), [("key".into(), 3)]);
+
+    // On Nov 17 the developer had temporary admin, so reached more, through longer paths.
+    let c = ask(&mut s, "top identities type person at 2026-11-17");
+    assert_eq!(ranked(&c, "reach"), [("dev".into(), 5), ("con".into(), 0)]);
+    assert_eq!(ranked(&c, "longest path")[0], ("dev".into(), 3));
+}
+
+#[test]
+fn top_targets_ranks_by_exposure() {
+    let mut s = session();
+    let c = ask(&mut s, "top targets type database");
+    assert_eq!(ranked(&c, "exposure"), [("db".into(), 4)]);
+    assert_eq!(column(&c, "share"), ["36.4%"]);
+    let c = ask(&mut s, "top targets at 2026-11-17 limit 2");
+    assert_eq!(
+        ranked(&c, "exposure"),
+        [("db".into(), 6), ("bucket".into(), 3)]
+    );
+
+    for (bad, says) in [
+        ("top", "top identities"),
+        ("top people", "top identities"),
+        ("top identities by size", "reach or depth"),
+        ("top targets by reach", "not understood"),
+        ("top identities type nobody", "not found"),
+    ] {
+        let mut c = Collect::default();
+        let err = s.execute(bad, &mut c).err().unwrap_or_default();
+        assert!(err.contains(says), "{bad}: {err}");
+    }
+}
+
+/// On a generated company with nested groups, every ranking must agree with simpler ways of
+/// computing the same numbers: walking each identity by itself, measuring each returned path,
+/// and walking backward from each target.
+#[test]
+fn rankings_agree_with_independent_computations() {
+    let dir = std::env::temp_dir().join(format!("ambitdb-top-{}", std::process::id()));
+    ambitdb::generate::generate(&dir, 300, 11).unwrap();
+    let rules_path = dir.join("rules.toml");
+    let mut s = Session::open(&dir, Some(&rules_path)).unwrap();
+    let g = load_dir(&dir).unwrap();
+    let rules = ambitdb::rules::load_rules(&rules_path, &g).unwrap();
+    let starts = ambitdb::batch::starting_points(&g, &rules);
+    let mut w = ambitdb::walk::Walker::new();
+
+    // Reach and longest path, by walking each identity with paths.
+    let mut expect: Vec<(String, i64, i64)> = starts
+        .iter()
+        .map(|&src| {
+            let mut best: std::collections::HashMap<u32, usize> = Default::default();
+            for r in &rules {
+                for f in w.run(&g, r, src, None, true) {
+                    let len = f.path.as_ref().unwrap().len();
+                    assert_eq!(len, f.hops as usize, "hops must equal the path's length");
+                    let e = best.entry(f.node).or_insert(len);
+                    *e = (*e).min(len);
+                }
+            }
+            (
+                g.key(src).to_string(),
+                best.len() as i64,
+                best.values().copied().max().unwrap_or(0) as i64,
+            )
+        })
+        .collect();
+    expect.sort_by(|a, b| (b.1, b.2).cmp(&(a.1, a.2)).then(a.0.cmp(&b.0)));
+    let c = ask(&mut s, "top identities limit 50");
+    let got: Vec<(String, i64, i64)> = ranked(&c, "reach")
+        .into_iter()
+        .zip(ranked(&c, "longest path"))
+        .map(|((id, reach), (_, longest))| (id, reach, longest))
+        .collect();
+    assert_eq!(got, expect[..50]);
+    assert!(got[0].2 >= 5, "nested groups make long paths: {:?}", got[0]);
+
+    // Exposure, by walking backward from each of the top targets.
+    let c = ask(&mut s, "top targets limit 25");
+    for (target, exposure) in ranked(&c, "exposure") {
+        let dst = g.find(&target).unwrap();
+        let mut reaching = std::collections::HashSet::new();
+        for r in &rules {
+            reaching.extend(w.run_reverse(&g, r, dst, None));
+        }
+        assert_eq!(exposure, reaching.len() as i64, "exposure of {target}");
+    }
+}

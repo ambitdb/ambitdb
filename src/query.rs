@@ -8,6 +8,8 @@
 //! diff since 2026-11-10 [until DAY] [from X] [to Y] [limit N] [rule NAME]
 //! pairs [count] [at DAY] [limit N] [rule NAME]
 //! stats
+//! top identities [by reach|depth] [type T] [at DAY] [rule R] [limit N]
+//! top targets [type T] [at DAY] [rule R] [limit N]
 //! use rules "rules.toml"        -- or: use rules none
 //! help
 //! ```
@@ -172,6 +174,17 @@ pub enum Query {
         at: Option<i32>,
         limit: Option<usize>,
     },
+    /// A ranking over every starting identity: by how much each reaches, or how long its longest
+    /// shortest path is (`identities`); or of every reached thing by how many identities reach it
+    /// (`targets`).
+    Top {
+        targets: bool,
+        by_depth: bool,
+        node_type: Option<String>,
+        at: Option<i32>,
+        rule: Option<String>,
+        limit: Option<usize>,
+    },
     Stats,
     UseRules(Option<String>),
     Help,
@@ -261,6 +274,67 @@ pub fn parse(line: &str) -> Result<Option<Query>, String> {
             }
             _ => Err("write: use rules \"path/to/rules.toml\"   or   use rules none".into()),
         };
+    }
+
+    if command == "top" {
+        let usage = "write: top identities [by reach|depth] ...   or   top targets ...";
+        let [what, more @ ..] = rest else {
+            return Err(usage.into());
+        };
+        let targets = match what.keyword().as_deref() {
+            Some("identities") => false,
+            Some("targets") => true,
+            _ => return Err(usage.into()),
+        };
+        let allowed: &[&str] = if targets {
+            &["type", "at", "rule", "limit"]
+        } else {
+            &["by", "type", "at", "rule", "limit"]
+        };
+        let c = clauses(
+            if targets {
+                "top targets"
+            } else {
+                "top identities"
+            },
+            more,
+            allowed,
+        )?;
+        let by_depth = match c
+            .get("by")
+            .cloned()
+            .flatten()
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            None | Some("reach") => false,
+            Some("depth") => true,
+            Some(other) => return Err(format!("rank by reach or depth, not '{other}'")),
+        };
+        let at = c
+            .get("at")
+            .cloned()
+            .flatten()
+            .map(|d| parse_date(&d))
+            .transpose()?;
+        let limit = c
+            .get("limit")
+            .cloned()
+            .flatten()
+            .map(|n| {
+                n.parse::<usize>()
+                    .map_err(|_| format!("limit must be a whole number, not '{n}'"))
+            })
+            .transpose()?;
+        return Ok(Some(Query::Top {
+            targets,
+            by_depth,
+            node_type: c.get("type").cloned().flatten(),
+            at,
+            rule: c.get("rule").cloned().flatten(),
+            limit,
+        }));
     }
 
     if command == "list" {
@@ -423,6 +497,14 @@ fn clauses(
 
 pub const HELP: &[(&str, &str)] = &[
     (
+        "top identities [by reach|depth] [type T] [limit N]",
+        "Identities ranked by how much they reach, or by their longest path.",
+    ),
+    (
+        "top targets [type T] [at DAY] [limit N]",
+        "Things ranked by how many identities can reach them: the most exposed.",
+    ),
+    (
         "list things TYPE [limit N]",
         "The things of one type, with their attributes.",
     ),
@@ -576,6 +658,133 @@ impl Session {
                     Some(p) => format!("using {} rules from {}", self.rules.len(), p.display()),
                     None => "using no rule file: any connection can be followed forward".into(),
                 }))
+            }
+            Query::Top {
+                targets,
+                by_depth,
+                node_type,
+                at,
+                rule,
+                limit,
+            } => {
+                let rules = self.pick(&rule)?;
+                let limit = limit.unwrap_or(20);
+                let type_id = match &node_type {
+                    None => None,
+                    Some(t) => Some(g.types.get(t).ok_or_else(|| {
+                        format!(
+                            "type '{t}' not found; the types are: {}",
+                            g.types.names().join(", ")
+                        )
+                    })?),
+                };
+                let mut starts = starting_points(g, &rules);
+                if !targets {
+                    if let Some(t) = type_id {
+                        starts.retain(|&n| g.node_type(n) == t);
+                    }
+                }
+                let threads = default_threads();
+                if !targets {
+                    // For each identity: how many things it reaches, and its longest shortest path.
+                    let mut ranked: Vec<(NodeId, i64, i64)> = Vec::with_capacity(starts.len());
+                    par_chunks(
+                        &starts,
+                        threads,
+                        |ends, chunk| {
+                            chunk
+                                .iter()
+                                .map(|&s| {
+                                    let reached: Vec<NodeId> =
+                                        ends.compute(g, &rules, s, at).map(|(e, _)| e).collect();
+                                    let longest =
+                                        reached.iter().map(|&e| ends.hops(e)).max().unwrap_or(0);
+                                    (s, reached.len() as i64, longest as i64)
+                                })
+                                .collect::<Vec<_>>()
+                        },
+                        |part| ranked.extend(part),
+                    );
+                    ranked.sort_by(|a, b| {
+                        let (x, y) = if by_depth {
+                            ((b.2, b.1), (a.2, a.1))
+                        } else {
+                            ((b.1, b.2), (a.1, a.2))
+                        };
+                        x.cmp(&y).then_with(|| g.key(a.0).cmp(g.key(b.0)))
+                    });
+                    sink.columns(&[
+                        col("id", Text),
+                        col("name", Text),
+                        col("type", Text),
+                        col("reach", Int),
+                        col("longest path", Int),
+                    ])?;
+                    for &(n, reach, longest) in ranked.iter().take(limit) {
+                        sink.row(vec![
+                            Value::text(g.key(n)),
+                            Value::text(g.name(n)),
+                            Value::text(g.type_name(n)),
+                            Value::Int(reach),
+                            Value::Int(longest),
+                        ])?;
+                    }
+                    let by = if by_depth { "longest path" } else { "reach" };
+                    return Ok(Some(format!(
+                        "{} identities ranked by {by}{}",
+                        ranked.len(),
+                        on(at)
+                    )));
+                }
+
+                // For each thing reached: how many identities reach it.
+                let mut exposure: crate::hash::FxHashMap<NodeId, i64> = Default::default();
+                par_chunks(
+                    &starts,
+                    threads,
+                    |ends, chunk| {
+                        let mut part: crate::hash::FxHashMap<NodeId, i64> = Default::default();
+                        for &s in chunk {
+                            for (e, _) in ends.compute(g, &rules, s, at) {
+                                *part.entry(e).or_default() += 1;
+                            }
+                        }
+                        part
+                    },
+                    |part| {
+                        for (e, n) in part {
+                            *exposure.entry(e).or_default() += n;
+                        }
+                    },
+                );
+                let mut ranked: Vec<(NodeId, i64)> = exposure
+                    .into_iter()
+                    .filter(|&(e, _)| type_id.is_none_or(|t| g.node_type(e) == t))
+                    .collect();
+                ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| g.key(a.0).cmp(g.key(b.0))));
+                let total = starts.len().max(1) as f64;
+                sink.columns(&[
+                    col("id", Text),
+                    col("name", Text),
+                    col("type", Text),
+                    col("exposure", Int),
+                    col("share", Text),
+                ])?;
+                for &(e, n) in ranked.iter().take(limit) {
+                    sink.row(vec![
+                        Value::text(g.key(e)),
+                        Value::text(g.name(e)),
+                        Value::text(g.type_name(e)),
+                        Value::Int(n),
+                        Value::Text(format!("{:.1}%", n as f64 * 100.0 / total)),
+                    ])?;
+                }
+                Ok(Some(format!(
+                    "{} things reachable; exposure counts the {} identities that reach each{}",
+                    ranked.len(),
+                    starts.len(),
+                    on(at)
+                )))
             }
             Query::List {
                 connections,
