@@ -9,7 +9,7 @@ use ambitdb::query::{parse, Collect, Query, Session, Value};
 use ambitdb::time::parse_date;
 
 fn company() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/company")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/company")
 }
 
 fn session() -> Session {

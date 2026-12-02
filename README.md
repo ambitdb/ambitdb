@@ -51,7 +51,7 @@ flowchart LR
 What can the CI key reach, now and on November 10?
 
 ```console
-$ ambitdb shell examples/company
+$ ambitdb shell tests/fixtures/company
 ambitdb> reach from "CI deploy key"
 id      name               type      rules
 ──────  ─────────────────  ────────  ─────
@@ -84,7 +84,7 @@ step  from           connection           to                 started     ended
 Who gained or lost a way into the customer database since November 10, and why?
 
 ```console
-$ ambitdb diff examples/company --since 2026-11-10 --to "Customer database"
+$ ambitdb diff tests/fixtures/company --since 2026-11-10 --to "Customer database"
 Paths to Customer database, between 2026-11-10 and today: 2 gained one, 2 lost one.
   + Deploy role
       Deploy role -[reads secrets]-> Secrets vault -[holds password]-> Customer database
@@ -100,7 +100,7 @@ Paths to Customer database, between 2026-11-10 and today: 2 gained one, 2 lost o
       cause: Engineering group -[temporary admin]-> Admin role, ended 2026-11-24
 ```
 
-Every output above is real; the data is in [`examples/company`](examples/company).
+Every output above is real; the data is in [`tests/fixtures/company`](tests/fixtures/company).
 
 ## Why AmbitDB
 
