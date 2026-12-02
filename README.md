@@ -196,7 +196,23 @@ AmbitDB 0.1.0 listening on 127.0.0.1:7744: 475000 things, 1093522 connections
 Programs connect on port 7744 and speak AmbitDB's binary protocol, documented byte by byte in
 [docs/PROTOCOL.md](docs/PROTOCOL.md): typed result tables, row batches, `$1` parameters, and
 versioned handshakes. To serve other machines, several databases, users with tokens and TLS, see
-[docs/SERVER.md](docs/SERVER.md). Drivers are on the [roadmap](#status).
+[docs/SERVER.md](docs/SERVER.md).
+
+**Drivers:**
+
+- **Python**: [ambitdb-python](https://github.com/ambitdb/ambitdb-python), pure Python, with
+  pandas DataFrames.
+
+  ```python
+  import ambitdb
+
+  with ambitdb.connect("ambitdb://localhost:7744/acme") as db:
+      for row in db.query("reach from $1 at $2", "CI deploy key", "2026-11-10"):
+          print(row["id"], row["name"])
+  ```
+
+- **JDBC**: [ambitdb-jdbc](https://github.com/ambitdb/ambitdb-jdbc), for DataGrip, DBeaver,
+  IntelliJ, BI tools and Java programs.
 
 Want something to play with? `ambitdb generate demo/ --people 100000` writes a realistic company
 of any size, with its rules.
@@ -324,11 +340,12 @@ AmbitDB is an **early prototype**, built in the open.
 
 | Works today | Next |
 |---|---|
-| CSV import, `.ambit` files, change log (`sync`, `apply`, `compact`) | Rust and Python drivers |
+| CSV import, `.ambit` files, change log (`sync`, `apply`, `compact`) | A Rust driver; the Python client on PyPI |
 | Query language: `reach`, `paths`, `diff`, `pairs`, `find`, `top`, `exposure`, `chokepoints`, `unused`, `stats`, `list` | Dated attribute changes (`set`) |
 | Rules with nested groups, filters, backward steps | Changes through the server |
 | Shell, one-shot queries (table, CSV, JSON) | More benchmarks, larger graphs |
 | Network server: binary protocol, TLS, tokens, several databases | 1.0: a stable file format and protocol |
+| Drivers: [Python](https://github.com/ambitdb/ambitdb-python), [JDBC](https://github.com/ambitdb/ambitdb-jdbc) | |
 
 Versions before 1.0 do not promise a stable file format: re-import from CSV after upgrading.
 
