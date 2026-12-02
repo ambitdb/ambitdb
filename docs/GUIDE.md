@@ -41,6 +41,7 @@ the command; names with spaces go in quotes; `--` starts a comment.
 | `pairs [count] [at DAY] [limit N] [rule R]` | Every (start, end) pair the rules allow. |
 | `top identities [by reach\|depth] [type T] [at DAY] [rule R] [limit N]` | Identities ranked by how many things they reach (their blast radius), or by the length of their longest path (the most indirect access). Default: top 20 by reach. |
 | `top targets [type T] [at DAY] [rule R] [limit N]` | Things ranked by how many identities can reach them, and that number as a share of all identities: the most exposed. |
+| `find from SELECTOR to SELECTOR [at DAY] [rule R] [limit N] [why] [count]` | Every path from one group of things to another: "which public keys reach a database", "which AWS keys reach anything named admin". A SELECTOR is a name or id, or `type T` with `where` conditions joined by `and`: `attr=value`, `attr!=value`, or `attr~value` (contains, any case). `name` and `id` work as attributes. An empty selector means anything. |
 | `list things TYPE [limit N]` / `list connections KIND [at DAY] [limit N]` | The things of one type, or the connections of one kind. |
 | `stats` | Counts of things and connections by type and kind. |
 | `use rules "FILE"` / `use rules none` | Rules for the queries that follow. |

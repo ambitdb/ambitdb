@@ -73,6 +73,11 @@ impl Ends {
         self.order.iter().map(|n| (*n, self.per_end[n].as_slice()))
     }
 
+    /// The walker, for walks that need more than `compute` gives (such as paths).
+    pub fn walker(&mut self) -> &mut Walker {
+        &mut self.walker
+    }
+
     /// The fewest connections to `end` found by the last `compute`.
     pub fn hops(&self, end: NodeId) -> u32 {
         self.hops.get(&end).copied().unwrap_or(0)

@@ -10,6 +10,9 @@
 //! stats
 //! top identities [by reach|depth] [type T] [at DAY] [rule R] [limit N]
 //! top targets [type T] [at DAY] [rule R] [limit N]
+//! find from SELECTOR to SELECTOR [at DAY] [rule R] [limit N] [why] [count]
+//!     SELECTOR: a name or id, or [type T] [where COND [and COND ...]],
+//!     COND: attr=value, attr!=value or attr~value (contains, any case); attr can be name or id
 //! use rules "rules.toml"        -- or: use rules none
 //! help
 //! ```
@@ -185,6 +188,16 @@ pub enum Query {
         rule: Option<String>,
         limit: Option<usize>,
     },
+    /// Every (start, end) pair where the start matches one selector and the end the other.
+    Find {
+        from: Selector,
+        to: Selector,
+        at: Option<i32>,
+        rule: Option<String>,
+        limit: Option<usize>,
+        why: bool,
+        count: bool,
+    },
     Stats,
     UseRules(Option<String>),
     Help,
@@ -274,6 +287,10 @@ pub fn parse(line: &str) -> Result<Option<Query>, String> {
             }
             _ => Err("write: use rules \"path/to/rules.toml\"   or   use rules none".into()),
         };
+    }
+
+    if command == "find" {
+        return parse_find(rest).map(Some);
     }
 
     if command == "top" {
@@ -455,6 +472,174 @@ pub fn parse(line: &str) -> Result<Option<Query>, String> {
 }
 
 /// Reads `keyword value` pairs and bare flags in any order.
+/// Which things one end of a `find` means.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Selector {
+    /// One thing, by id or name.
+    pub thing: Option<String>,
+    pub node_type: Option<String>,
+    pub conds: Vec<Cond>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cond {
+    pub attr: String,
+    pub op: CondOp,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CondOp {
+    Equals,
+    NotEquals,
+    /// The value appears in the text, ignoring case.
+    Contains,
+}
+
+impl Selector {
+    fn describe(&self) -> String {
+        if let Some(t) = &self.thing {
+            return format!("\"{t}\"");
+        }
+        let mut parts = Vec::new();
+        if let Some(t) = &self.node_type {
+            parts.push(format!("type {t}"));
+        }
+        for c in &self.conds {
+            let op = match c.op {
+                CondOp::Equals => "=",
+                CondOp::NotEquals => "!=",
+                CondOp::Contains => "~",
+            };
+            parts.push(format!("{}{op}{}", c.attr, c.value));
+        }
+        if parts.is_empty() {
+            "anything".into()
+        } else {
+            parts.join(" ")
+        }
+    }
+
+    /// Whether thing `n` matches. `one` is the thing named by `thing`, looked up once.
+    fn matches(&self, g: &Graph, n: NodeId, one: Option<NodeId>) -> bool {
+        if let Some(t) = one {
+            return n == t;
+        }
+        if let Some(t) = &self.node_type {
+            if g.type_name(n) != t {
+                return false;
+            }
+        }
+        self.conds.iter().all(|c| {
+            let value = match c.attr.as_str() {
+                "name" => Some(g.name(n)),
+                "id" => Some(g.key(n)),
+                a => g.attrs.get(a).and_then(|id| g.node_attr(n, id)),
+            };
+            match c.op {
+                CondOp::Equals => value == Some(c.value.as_str()),
+                CondOp::NotEquals => value != Some(c.value.as_str()),
+                CondOp::Contains => {
+                    value.is_some_and(|v| v.to_lowercase().contains(&c.value.to_lowercase()))
+                }
+            }
+        })
+    }
+}
+
+/// `find from SELECTOR to SELECTOR [at DAY] [rule R] [limit N] [why] [count]`.
+fn parse_find(tokens: &[Token]) -> Result<Query, String> {
+    const CLAUSES: [&str; 5] = ["at", "rule", "limit", "why", "count"];
+    let usage = "write: find from SELECTOR to SELECTOR, for example: find from type key where vendor=aws to type database";
+    let is = |t: &Token, w: &str| t.keyword().as_deref() == Some(w);
+    if tokens.first().is_none_or(|t| !is(t, "from")) {
+        return Err(usage.into());
+    }
+    let to_at = tokens.iter().position(|t| is(t, "to")).ok_or(usage)?;
+    let clauses_at = tokens[to_at + 1..]
+        .iter()
+        .position(|t| t.keyword().is_some_and(|k| CLAUSES.contains(&k.as_str())))
+        .map_or(tokens.len(), |i| to_at + 1 + i);
+    let from = parse_selector(&tokens[1..to_at])?;
+    let to = parse_selector(&tokens[to_at + 1..clauses_at])?;
+    let c = clauses("find", &tokens[clauses_at..], &CLAUSES)?;
+    Ok(Query::Find {
+        from,
+        to,
+        at: c
+            .get("at")
+            .cloned()
+            .flatten()
+            .map(|d| parse_date(&d))
+            .transpose()?,
+        rule: c.get("rule").cloned().flatten(),
+        limit: c
+            .get("limit")
+            .cloned()
+            .flatten()
+            .map(|n| {
+                n.parse::<usize>()
+                    .map_err(|_| format!("limit must be a whole number, not '{n}'"))
+            })
+            .transpose()?,
+        why: c.contains_key("why"),
+        count: c.contains_key("count"),
+    })
+}
+
+/// A name or id; or `[type T] [where COND [and COND ...]]`; or nothing, meaning anything.
+fn parse_selector(tokens: &[Token]) -> Result<Selector, String> {
+    let mut sel = Selector::default();
+    let first_is_word = |w: &str| tokens.first().and_then(Token::keyword).as_deref() == Some(w);
+    if tokens.len() == 1 && !first_is_word("type") && !first_is_word("where") {
+        sel.thing = Some(tokens[0].text().to_string());
+        return Ok(sel);
+    }
+    let mut i = 0;
+    let mut in_where = false;
+    while i < tokens.len() {
+        let t = &tokens[i];
+        match t.keyword().as_deref() {
+            Some("type") if !in_where || sel.node_type.is_none() => {
+                let v = tokens.get(i + 1).ok_or("'type' needs a type after it")?;
+                sel.node_type = Some(v.text().to_string());
+                i += 2;
+            }
+            Some("where") => {
+                in_where = true;
+                i += 1;
+            }
+            Some("and") if in_where => i += 1,
+            _ if in_where => {
+                // attr=value, attr!=value or attr~value; the value may be a separate quoted token.
+                let text = t.text();
+                let (pos, op, len) = [("!=", CondOp::NotEquals), ("=", CondOp::Equals), ("~", CondOp::Contains)]
+                    .iter()
+                    .find_map(|(sym, op)| text.find(sym).map(|p| (p, *op, sym.len())))
+                    .ok_or_else(|| format!("'{text}' is not a condition; write attr=value, attr!=value or attr~value"))?;
+                let attr = text[..pos].trim().to_string();
+                let mut value = text[pos + len..].to_string();
+                if value.is_empty() {
+                    value = tokens.get(i + 1).ok_or_else(|| format!("'{text}' needs a value"))?.text().to_string();
+                    i += 1;
+                }
+                if attr.is_empty() {
+                    return Err(format!("'{text}' needs an attribute before the {}", &text[pos..pos + len]));
+                }
+                sel.conds.push(Cond { attr, op, value });
+                i += 1;
+            }
+            _ => {
+                return Err(format!(
+                    "'{}' is not understood here; one end of find is a name, or type T and where conditions",
+                    t.text()
+                ))
+            }
+        }
+    }
+    Ok(sel)
+}
+
 fn clauses(
     command: &str,
     tokens: &[Token],
@@ -496,6 +681,10 @@ fn clauses(
 }
 
 pub const HELP: &[(&str, &str)] = &[
+    (
+        "find from SELECTOR to SELECTOR [why] [count] [limit N]",
+        "Every path between two groups of things. SELECTOR: a name, or type T where attr=v / attr~v.",
+    ),
     (
         "top identities [by reach|depth] [type T] [limit N]",
         "Identities ranked by how much they reach, or by their longest path.",
@@ -658,6 +847,155 @@ impl Session {
                     Some(p) => format!("using {} rules from {}", self.rules.len(), p.display()),
                     None => "using no rule file: any connection can be followed forward".into(),
                 }))
+            }
+            Query::Find {
+                from,
+                to,
+                at,
+                rule,
+                limit,
+                why,
+                count,
+            } => {
+                let rules = self.pick(&rule)?;
+                let limit = limit.unwrap_or(1000);
+                let one = |sel: &Selector| sel.thing.as_deref().map(|t| g.find(t)).transpose();
+                let (from_one, to_one) = (one(&from)?, one(&to)?);
+                for sel in [&from, &to] {
+                    if let Some(t) = &sel.node_type {
+                        if g.types.get(t).is_none() {
+                            return Err(format!(
+                                "type '{t}' not found; the types are: {}",
+                                g.types.names().join(", ")
+                            ));
+                        }
+                    }
+                }
+                let starts: Vec<NodeId> = match from_one {
+                    Some(n) => vec![n],
+                    None => starting_points(g, &rules)
+                        .into_iter()
+                        .filter(|&n| from.matches(g, n, None))
+                        .collect(),
+                };
+
+                // One row per (start, end): fewest connections, the rules that reach it, and with
+                // `why` one shortest path.
+                type Hit = (NodeId, NodeId, u32, Vec<u16>, Option<Vec<crate::walk::Hop>>);
+                let mut hits: Vec<Hit> = Vec::new();
+                par_chunks(
+                    &starts,
+                    default_threads(),
+                    |ends, chunk| {
+                        let mut out: Vec<Hit> = Vec::new();
+                        for &s in chunk {
+                            if !why {
+                                let found: Vec<(NodeId, Vec<u16>)> = ends
+                                    .compute(g, &rules, s, at)
+                                    .filter(|&(e, _)| to.matches(g, e, to_one))
+                                    .map(|(e, r)| (e, r.to_vec()))
+                                    .collect();
+                                out.extend(
+                                    found
+                                        .into_iter()
+                                        .map(|(e, r)| (s, e, ends.hops(e), r, None)),
+                                );
+                                continue;
+                            }
+                            let mut best: crate::hash::FxHashMap<NodeId, usize> =
+                                Default::default();
+                            for (ri, r) in rules.iter().enumerate() {
+                                for f in ends.walker().run(g, r, s, at, true) {
+                                    if !to.matches(g, f.node, to_one) {
+                                        continue;
+                                    }
+                                    match best.get(&f.node) {
+                                        Some(&i) => {
+                                            let hit = &mut out[i];
+                                            hit.3.push(ri as u16);
+                                            if f.hops < hit.2 {
+                                                hit.2 = f.hops;
+                                                hit.4 = f.path;
+                                            }
+                                        }
+                                        None => {
+                                            best.insert(f.node, out.len());
+                                            out.push((s, f.node, f.hops, vec![ri as u16], f.path));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        out
+                    },
+                    |part| hits.extend(part),
+                );
+                let distinct = |pick: fn(&Hit) -> NodeId| {
+                    hits.iter()
+                        .map(pick)
+                        .collect::<std::collections::HashSet<_>>()
+                        .len()
+                };
+                let (n_starts, n_ends) = (distinct(|h| h.0), distinct(|h| h.1));
+                let note = format!(
+                    "{} paths from {n_starts} of {} starts ({}) to {n_ends} targets ({}){}",
+                    hits.len(),
+                    starts.len(),
+                    from.describe(),
+                    to.describe(),
+                    on(at)
+                );
+                if count {
+                    sink.columns(&[col("paths", Int), col("starts", Int), col("targets", Int)])?;
+                    sink.row(vec![
+                        Value::Int(hits.len() as i64),
+                        Value::Int(n_starts as i64),
+                        Value::Int(n_ends as i64),
+                    ])?;
+                    return Ok(Some(note));
+                }
+                hits.sort_by(|a, b| {
+                    g.key(a.0)
+                        .cmp(g.key(b.0))
+                        .then_with(|| a.2.cmp(&b.2))
+                        .then_with(|| g.key(a.1).cmp(g.key(b.1)))
+                });
+                let mut cols = vec![
+                    col("from", Text),
+                    col("from name", Text),
+                    col("to", Text),
+                    col("to name", Text),
+                    col("to type", Text),
+                    col("hops", Int),
+                    col("rules", Text),
+                ];
+                if why {
+                    cols.push(col("path", Text));
+                }
+                sink.columns(&cols)?;
+                for (s, e, hops, rule_ids, path) in hits.iter().take(limit) {
+                    let names: Vec<&str> = rule_ids
+                        .iter()
+                        .map(|&i| rules[i as usize].name.as_str())
+                        .collect();
+                    let mut row = vec![
+                        Value::text(g.key(*s)),
+                        Value::text(g.name(*s)),
+                        Value::text(g.key(*e)),
+                        Value::text(g.name(*e)),
+                        Value::text(g.type_name(*e)),
+                        Value::Int(*hops as i64),
+                        Value::Text(names.join(", ")),
+                    ];
+                    if why {
+                        row.push(
+                            path.as_ref()
+                                .map_or(Value::Null, |p| Value::Text(render_path(g, *s, p))),
+                        );
+                    }
+                    sink.row(row)?;
+                }
+                Ok(Some(note))
             }
             Query::Top {
                 targets,

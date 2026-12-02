@@ -392,3 +392,120 @@ fn rankings_agree_with_independent_computations() {
         assert_eq!(exposure, reaching.len() as i64, "exposure of {target}");
     }
 }
+
+#[test]
+fn find_connects_two_groups_of_things() {
+    let mut s = session();
+    let c = ask(
+        &mut s,
+        "find from where exposure=public to type database why",
+    );
+    assert_eq!(column(&c, "from"), ["key"]);
+    assert_eq!(ranked_pairs(&c), [("key".into(), "db".into(), 3)]);
+    assert!(column(&c, "path")[0].ends_with("-[holds password]-> Customer database"));
+
+    // Conditions: contains ignores case; != keeps things without the attribute.
+    let c = ask(
+        &mut s,
+        "find from type person to where name~ADMIN at 2026-11-17",
+    );
+    assert_eq!(ranked_pairs(&c), [("dev".into(), "admin".into(), 2)]);
+    let c = ask(
+        &mut s,
+        "find from type person where exposure!=public to type role at 2026-11-17",
+    );
+    assert_eq!(column(&c, "from"), ["dev"]);
+    let c = ask(
+        &mut s,
+        "find from where type=x and exposure=public to type database",
+    );
+    assert!(c.rows.is_empty(), "every condition must hold");
+    let c = ask(
+        &mut s,
+        r#"find from "CI deploy key" to where name~"customer data" count"#,
+    );
+    assert_eq!(c.rows, [vec![Value::Int(1), Value::Int(1), Value::Int(1)]]);
+    // An empty end means anything.
+    let c = ask(&mut s, "find from key to count");
+    assert_eq!(c.rows[0][0], Value::Int(4));
+
+    for (bad, says) in [
+        ("find to type database", "find from SELECTOR to SELECTOR"),
+        ("find from type key", "find from SELECTOR to SELECTOR"),
+        ("find from type nope to type database", "not found"),
+        (
+            "find from where exposure to type database",
+            "is not a condition",
+        ),
+        ("find from where =x to type database", "needs an attribute"),
+        ("find from key what to db", "not understood"),
+    ] {
+        let mut c = Collect::default();
+        let err = s.execute(bad, &mut c).err().unwrap_or_default();
+        assert!(err.contains(says), "{bad}: {err}");
+    }
+}
+
+fn ranked_pairs(c: &Collect) -> Vec<(String, String, i64)> {
+    let i = |n: &str| c.cols.iter().position(|col| col.name == n).unwrap();
+    c.rows
+        .iter()
+        .map(|r| match &r[i("hops")] {
+            Value::Int(h) => (r[i("from")].display(), r[i("to")].display(), *h),
+            v => panic!("{v:?}"),
+        })
+        .collect()
+}
+
+/// `find` over a generated company must give exactly the pairs `pairs` gives for the same ends,
+/// and with `why` every path must be as long as its hop count.
+#[test]
+fn find_agrees_with_pairs() {
+    let dir = std::env::temp_dir().join(format!("ambitdb-find-{}", std::process::id()));
+    ambitdb::generate::generate(&dir, 200, 5).unwrap();
+    let mut s = Session::open(&dir, Some(&dir.join("rules.toml"))).unwrap();
+    let g = load_dir(&dir).unwrap();
+    let vendor = |id: &str| {
+        let a = g.attrs.get("vendor").unwrap();
+        g.node_attr(g.find(id).unwrap(), a).map(str::to_string)
+    };
+
+    let all = ask(&mut s, "pairs");
+    let mut expect: Vec<(String, String)> = all
+        .rows
+        .iter()
+        .map(|r| (r[0].display(), r[1].display()))
+        .filter(|(from, _)| from.starts_with('k') && vendor(from).as_deref() == Some("aws"))
+        .collect();
+    expect.sort();
+    let c = ask(
+        &mut s,
+        "find from type key where vendor=aws to type permission limit 1000000",
+    );
+    let mut got: Vec<(String, String)> = c
+        .rows
+        .iter()
+        .map(|r| (r[0].display(), r[2].display()))
+        .collect();
+    got.sort();
+    assert_eq!(got, expect);
+
+    let c = ask(
+        &mut s,
+        "find from type key where vendor=aws to type permission why limit 300",
+    );
+    let (hops, path) = (
+        c.cols.iter().position(|col| col.name == "hops").unwrap(),
+        c.cols.iter().position(|col| col.name == "path").unwrap(),
+    );
+    for row in &c.rows {
+        // Each connection in a path is written "-[kind]->" or "<-[kind]-".
+        let connections = row[path].display().matches("-[").count() as i64;
+        assert_eq!(
+            Value::Int(connections),
+            row[hops],
+            "{}",
+            row[path].display()
+        );
+    }
+}
